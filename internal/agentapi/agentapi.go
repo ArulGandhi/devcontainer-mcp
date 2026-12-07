@@ -32,17 +32,17 @@ const (
 type Info struct {
 	Me      string   `json:"me"`
 	Agents  []string `json:"agents"`
-	GitURL  string   `json:"git_url,omitempty"` // clone URL prefix: GitURL/OWNER/REPO.git
+	GitURL  string   `json:"git_url,omitempty"`  // clone URL prefix: GitURL/OWNER/REPO.git
 	JoinCmd string   `json:"join_cmd,omitempty"` // how the owner adds a box for this agent
 }
 
 type Config struct {
-	Agent  string
-	Bus    *bus.Bus
-	Sched  *boxes.Scheduler // nil disables the box endpoints
-	Git    *githost.Host    // nil disables the repo endpoints
+	Agent string
+	Bus   *bus.Bus
+	Sched *boxes.Scheduler // nil disables the box endpoints
+	Git   *githost.Host    // nil disables the repo endpoints
 	// Group, when set, owns the socket directory (mode 0750), so only that group's user gets in.
-	Group string
+	Group  string
 	Info   Info
 	Logger *slog.Logger
 }
