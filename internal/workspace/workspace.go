@@ -157,8 +157,8 @@ func (w *W) Places(agent string) map[string]any {
 		server[k] = v
 	}
 	if len(w.Logins) > 0 {
-		server["logins"] = "the owner's logins are in your repl's environment: " + strings.Join(w.Logins, ", ") +
-			" (gh, kaggle and colab --auth adc work as the owner)"
+		server["logins"] = "the owner's logins are in your shell's and repl's environment: " + strings.Join(w.Logins, ", ") +
+			" (gh, kaggle and colab work as the owner)"
 	}
 	out := map[string]any{"server": server}
 	if w.Sched != nil {

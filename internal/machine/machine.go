@@ -83,5 +83,16 @@ cp "$HOME/bunfig.toml" "$HOME/work/bunfig.toml"
 			return fmt.Errorf("give %s its logins (%s): %v %s", s.Agent, name, err, strings.TrimSpace(res.Stderr))
 		}
 	}
+	// With the owner's Google credentials, plain `colab` should use them instead of a browser login.
+	wrapper := `mkdir -p "$HOME/.local/bin"; f="$HOME/.local/bin/colab"
+if [ -f "$HOME/.config/combo/colab-adc.json" ]; then
+  printf '#!/bin/sh\n# combo: use the owner'"'"'s Google credentials (GOOGLE_APPLICATION_CREDENTIALS)\nexec /usr/local/bin/colab --auth adc "$@"\n' > "$f" && chmod 755 "$f"
+else rm -f "$f"; fi`
+	if _, ok := s.SecretFiles["colab-adc.json"]; !ok {
+		wrapper = `rm -f "$HOME/.config/combo/colab-adc.json"; ` + wrapper // Colab login removed
+	}
+	if res, err := s.Runner.Exec(ctx, nil, "sh", "-c", wrapper); err != nil || res.ExitCode != 0 {
+		return fmt.Errorf("colab wrapper for %s: %v %s", s.Agent, err, strings.TrimSpace(res.Stderr))
+	}
 	return nil
 }
