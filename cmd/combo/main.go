@@ -49,6 +49,14 @@ Box (any other machine with podman):
 Run any command with -h for its flags.`
 
 func main() {
+	// Installed as /usr/local/bin/box too: agents use it from their shell to run work on their boxes.
+	if filepath.Base(os.Args[0]) == "box" {
+		if err := boxClient(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "box:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	args := os.Args[1:]
 	cmd := "up"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -75,6 +83,8 @@ func main() {
 		err = serviceCmd(args, "up")
 	case "host-setup":
 		err = hostSetupCmd(args)
+	case "boxctl": // the same as running it as `box`
+		err = boxClient(args)
 	case "cgexec":
 		err = cgexecCmd(args)
 	case "compute":

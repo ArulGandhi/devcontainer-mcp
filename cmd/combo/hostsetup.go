@@ -140,6 +140,12 @@ command -v colab >/dev/null || pipx install --quiet google-colab-cli`
 		}
 	}
 
+	// Agents run `box` from their shell to use their boxes; it is the combo binary under another name.
+	_ = os.Remove("/usr/local/bin/box")
+	if err := os.Symlink("/usr/local/bin/combo", "/usr/local/bin/box"); err != nil {
+		fmt.Fprintf(os.Stderr, "    could not link /usr/local/bin/box: %v\n", err)
+	}
+
 	step("memory: zram, swap, sysctl, journald")
 	if _, err := os.Stat("/etc/default/zramswap"); err == nil {
 		if err := os.WriteFile("/etc/default/zramswap", []byte("# combo host-setup\nALGO=zstd\nPERCENT=100\nPRIORITY=100\n"), 0o644); err != nil {

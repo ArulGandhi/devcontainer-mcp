@@ -71,6 +71,9 @@ type Options struct {
 	Description string
 	// Prefix, if set, returns code put before every run (for example, which thread the call is for).
 	Prefix func(ctx context.Context) string
+	// ShellDescription, if set, adds a shell tool (bash) with this description. It runs through the same
+	// bun program as repl, so it gets the same environment, timeouts and backgrounding.
+	ShellDescription string
 }
 
 type service struct {
@@ -100,7 +103,7 @@ func New(r runner.Runner, opt Options) ([]mcp.Tool, error) {
 	if opt.Description != "" {
 		desc = opt.Description
 	}
-	return []mcp.Tool{
+	tools := []mcp.Tool{
 		{
 			Name:        "repl",
 			Description: desc,
@@ -117,7 +120,44 @@ func New(r runner.Runner, opt Options) ([]mcp.Tool, error) {
 			}, "code"),
 			Run: s.repl,
 		},
-	}, nil
+	}
+	if opt.ShellDescription != "" {
+		tools = append(tools, mcp.Tool{
+			Name:        "shell",
+			Description: opt.ShellDescription,
+			InputSchema: objectSchema(map[string]any{
+				"command": map[string]any{"type": "string", "description": "bash command or script; runs in ~/work (cd persists only within one call)"},
+				"timeout_seconds": map[string]any{"type": "integer", "description": fmt.Sprintf(
+					"Kill it after this many seconds (1 to %d). Unset: moved to the background after 30 seconds.", int(opt.Timeout/time.Second))},
+			}, "command"),
+			Run: s.shell,
+		})
+	}
+	return tools, nil
+}
+
+type shellArgs struct {
+	Command        string `json:"command"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+}
+
+// shell runs bash through bun, so it gets the prelude's environment (the owner's logins, COMBO_THREAD).
+func (s *service) shell(ctx context.Context, raw json.RawMessage) (string, error) {
+	args, err := decode[shellArgs](raw)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(args.Command) == "" {
+		return "", invalid("command is required")
+	}
+	cmd, _ := json.Marshal(args.Command)
+	code := fmt.Sprintf(`const __home = process.env.HOME ?? ".";
+await Bun.$`+"`mkdir -p ${__home}/work`"+`.quiet().nothrow();
+const __p = Bun.spawnSync(["bash", "-c", %s], { cwd: __home + "/work", stdin: "ignore", stdout: "inherit", stderr: "inherit", env: process.env });
+process.exit(__p.exitCode ?? 1);
+`, cmd)
+	inner, _ := json.Marshal(replArgs{Code: code, TimeoutSeconds: args.TimeoutSeconds})
+	return s.repl(ctx, inner)
 }
 
 func objectSchema(props map[string]any, required ...string) map[string]any {

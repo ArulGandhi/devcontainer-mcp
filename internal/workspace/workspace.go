@@ -147,7 +147,7 @@ func (w *W) Whoami(c Caller) map[string]any {
 // wrong without it (looking for podman inside a box, or using the owner's podman on the server).
 func (w *W) Places(agent string) map[string]any {
 	server := map[string]any{
-		"what_runs_here": "the repl tool and the shared file store",
+		"what_runs_here": "your shell (shell tool: bash) and repl, and the shared file store; your home base",
 		"you_are":        "unix user combo-" + agent + " (home and ~/work persist; other agents can't read them)",
 		"notes": "A small always-on server: fine for glue, files, git, API calls, light Python/TS. " +
 			"Don't run heavy jobs or containers here. You can't use podman/docker here: any podman you see belongs to the owner, not you. " +
@@ -168,7 +168,7 @@ func (w *W) Places(agent string) map[string]any {
 				"host_cpus": b.CPUs, "host_memory_mb": b.MemoryMB, "slots": b.Slots, "running": len(b.Running)})
 		}
 		boxes := map[string]any{
-			"what_runs_here": "bash tasks you send with the boxes tool (op=run)",
+			"what_runs_here": "heavy or long work. From your shell: box run -- 'cmd' (waits, prints output, exit code); box run -f local.file -o 'out/**' -- cmd copies files along and brings results back. Or the boxes tool.",
 			"how": "Each task runs as user dev INSIDE a Debian container on the box: you are already in the container, " +
 				"so there is no podman or docker in there and you don't need one. sudo apt-get install works. " +
 				"Each task starts in a fresh folder ($COMBO_TASK_DIR): inputs arrive in ./in, put results in ./out and list them in outputs. " +

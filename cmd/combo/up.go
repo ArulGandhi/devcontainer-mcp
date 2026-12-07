@@ -256,6 +256,7 @@ func up(ctx context.Context, args []string) error {
 			return err
 		}
 		tools, err := devcontainer.New(host, devcontainer.Options{Timeout: cfg.execTimeout, Logger: logger, Description: replDescription(a, cfg.agents),
+			ShellDescription: shellDescription(a),
 			Prefix: func(ctx context.Context) string {
 				return fmt.Sprintf("process.env.COMBO_THREAD = %q;\n", ws.SessionThread(mcp.Session(ctx)))
 			}})
