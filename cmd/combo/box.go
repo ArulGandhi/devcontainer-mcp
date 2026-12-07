@@ -174,7 +174,7 @@ func boxStatus() error {
 	}
 	fmt.Printf("instance %s\nagent    %s\nslots    %d per box\nboxes:\n", cfg.Instance, cfg.Agent, cfg.Slots)
 	for _, b := range cfg.Boxes {
-		fmt.Printf("  %s (container combo-box-%s)\n", b.Name, b.Name)
+		fmt.Printf("  %s (container combo-box-%s-%s)\n", b.Name, cfg.Agent, b.Name)
 	}
 	return nil
 }

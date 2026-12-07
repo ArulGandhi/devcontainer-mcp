@@ -40,7 +40,12 @@ type Config struct {
 	GitHubToken string `json:"github_token,omitempty"`
 }
 
+// DefaultPath is $COMBO_BOX_CONFIG, else ~/.config/combo/box.json. One machine can work for several
+// agents with one config (and one service) each.
 func DefaultPath() string {
+	if p := os.Getenv("COMBO_BOX_CONFIG"); p != "" {
+		return p
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		dir = "."
@@ -154,7 +159,8 @@ type Runner struct {
 	Out    io.Writer
 }
 
-func containerName(box string) string { return "combo-box-" + box }
+// containerName includes the agent: two agents may both name a box "pi-1" on the same machine.
+func containerName(agent, box string) string { return "combo-box-" + agent + "-" + box }
 
 // Run prepares every box's container and serves tasks until ctx ends.
 func (r *Runner) Run(ctx context.Context) error {
@@ -175,7 +181,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		if err := r.ensureContainer(ctx, tag, b); err != nil {
 			return fmt.Errorf("box %s: %w", b.Name, err)
 		}
-		run, err := podman.New(podman.Config{Binary: r.Podman, Container: containerName(b.Name), MaxOutput: boxes.MaxOutput})
+		run, err := podman.New(podman.Config{Binary: r.Podman, Container: containerName(r.Cfg.Agent, b.Name), MaxOutput: boxes.MaxOutput})
 		if err != nil {
 			return err
 		}
@@ -205,7 +211,7 @@ func (r *Runner) podmanCmd(ctx context.Context, args ...string) (string, error) 
 }
 
 func (r *Runner) ensureContainer(ctx context.Context, tag string, b boxes.BoxSecret) error {
-	name := containerName(b.Name)
+	name := containerName(r.Cfg.Agent, b.Name)
 	state, err := r.podmanCmd(ctx, "container", "inspect", "--format", "{{.State.Status}}|{{.Config.Image}}", name)
 	state = strings.TrimSpace(state)
 	if err == nil && !strings.HasSuffix(state, "|"+tag) {
@@ -369,7 +375,7 @@ func (w *worker) run(ctx context.Context, t boxes.Assignment) boxes.Result {
 	if err != nil && strings.Contains(err.Error(), "not running") && ctx.Err() == nil {
 		// Something on the host stopped the box's container: start it again and retry once.
 		w.r.Log.Warn("box container was stopped; starting it", "box", w.box.Name)
-		if _, serr := w.r.podmanCmd(ctx, "start", containerName(w.box.Name)); serr == nil {
+		if _, serr := w.r.podmanCmd(ctx, "start", containerName(w.r.Cfg.Agent, w.box.Name)); serr == nil {
 			res, err = w.exec.Exec(ctx, nil, "bash", "-c", script.String())
 		}
 	}

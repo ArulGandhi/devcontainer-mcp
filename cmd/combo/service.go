@@ -37,8 +37,13 @@ func serviceCmd(args []string, sub string) error {
 	}
 	pre := ""
 	if sub == "box run" {
-		if c, err := boxagent.Load(boxagent.DefaultPath()); err == nil && c.RequireMount != "" {
+		c, err := boxagent.Load(boxagent.DefaultPath())
+		if err == nil && c.RequireMount != "" {
 			pre = "ExecStartPre=/usr/bin/mountpoint -q " + c.RequireMount + "\n"
+		}
+		if p := os.Getenv("COMBO_BOX_CONFIG"); p != "" && err == nil {
+			unit = "combo-box-" + c.Agent
+			pre += "Environment=COMBO_BOX_CONFIG=" + p + "\n"
 		}
 	}
 	home, _ := os.UserHomeDir()

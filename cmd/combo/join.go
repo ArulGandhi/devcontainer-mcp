@@ -76,7 +76,7 @@ curl -fsSL "$INSTANCE/dl/combo-$os-$arch" -o "$bin/combo.tmp" || { say "the inst
 chmod 755 "$bin/combo.tmp" && mv "$bin/combo.tmp" "$bin/combo"
 "$bin/combo" box join "$INSTANCE" -agent "$AGENT" "$@"
 if "$bin/combo" box service; then
-  say "done: this machine now works for $AGENT and starts again on boot. Logs: journalctl --user -u combo-box -f"
+  say "done: this machine now works for $AGENT and starts again on boot. Logs: journalctl --user -u combo-box* -f"
 else
   say "no systemd user session; running in the foreground (Ctrl+C stops)"
   exec "$bin/combo" box run
