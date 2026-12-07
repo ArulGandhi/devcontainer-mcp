@@ -121,6 +121,9 @@ func New(r runner.Runner, opt Options) ([]mcp.Tool, error) {
 }
 
 func objectSchema(props map[string]any, required ...string) map[string]any {
+	if required == nil {
+		required = []string{}
+	}
 	return map[string]any{
 		"type":       "object",
 		"properties": props,

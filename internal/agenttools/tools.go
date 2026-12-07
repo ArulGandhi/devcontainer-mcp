@@ -44,6 +44,9 @@ func New(agent string, w *workspace.W) []mcp.Tool {
 	integer := func(d string) map[string]any { return map[string]any{"type": "integer", "description": d} }
 	obj := func(props map[string]any, req ...string) map[string]any {
 		props["thread"] = threadProp
+		if req == nil {
+			req = []string{} // "required": null is invalid JSON Schema, and ChatGPT drops every tool over it
+		}
 		return map[string]any{"type": "object", "properties": props, "required": req, "additionalProperties": false}
 	}
 	ro := map[string]any{"readOnlyHint": true}
