@@ -199,7 +199,7 @@ func strs(req map[string]any, k string) []string {
 var kaggleAccel = map[string]string{"T4": "NvidiaTeslaT4", "P100": "NvidiaTeslaP100", "A100": "NvidiaTeslaA100", "L4": "NvidiaL4", "H100": "NvidiaH100",
 	"TPU": "TpuV6E8", "V5E8": "TpuV5E8", "V6E8": "TpuV6E8"}
 var colabGPU = []string{"T4", "L4", "G4", "H100", "A100"}
-var colabTPU = map[string]string{"TPU": "v6e1", "V5E1": "v5e1", "V6E1": "v6e1"}
+var colabTPU = map[string]string{"TPU": "V6E1", "V5E1": "V5E1", "V6E1": "V6E1"}
 
 // Run starts a run in the background and returns it at once. Watch it with wait(on=[compute:ID]).
 func (m *Manager) Run(ctx context.Context, c workspace.Caller, req map[string]any) (any, error) {

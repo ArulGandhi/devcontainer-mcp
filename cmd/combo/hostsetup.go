@@ -130,10 +130,11 @@ func hostSetupCmd(args []string) error {
 		step("compute CLIs: kaggle, colab, gh")
 		script := `set -e
 command -v gh >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh >/dev/null || true
-command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin INSTALLER_NO_MODIFY_PATH=1 sh >/dev/null
-export UV_TOOL_DIR=/opt/combo/tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/opt/combo/python
-command -v kaggle >/dev/null || uv tool install --quiet kaggle
-command -v colab >/dev/null || uv tool install --quiet google-colab-cli`
+command -v pipx >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq pipx >/dev/null
+# pipx (pip) uses the system resolver; uv's own resolver timed out on hosts with broken IPv6.
+export PIPX_HOME=/opt/combo/pipx PIPX_BIN_DIR=/usr/local/bin
+command -v kaggle >/dev/null || { pipx install --quiet kaggle && pipx inject --quiet kaggle six; }
+command -v colab >/dev/null || pipx install --quiet google-colab-cli`
 		if err := sh(script); err != nil {
 			fmt.Fprintf(os.Stderr, "    could not install every compute CLI (%v); combo works without them\n", err)
 		}
