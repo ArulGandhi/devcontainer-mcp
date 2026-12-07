@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/runner"
 	"io"
 	"log/slog"
 	"net/http"
@@ -66,6 +67,8 @@ type W struct {
 	// login variables each agent's repl has (GH_TOKEN, KAGGLE_USERNAME, ...), never their values.
 	Server map[string]any
 	Logins []string
+	// Runners run commands as each agent's own user (view renders documents with them).
+	Runners map[string]runner.Runner
 
 	mu       sync.Mutex
 	sessions map[string]string // MCP session id -> thread name

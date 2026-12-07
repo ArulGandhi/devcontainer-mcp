@@ -113,7 +113,7 @@ func hostSetupCmd(args []string) error {
 	step := func(what string) { fmt.Fprintf(os.Stderr, "==> %s\n", what) }
 	step("packages")
 	if _, err := exec.LookPath("apt-get"); err == nil {
-		if err := sh("DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl unzip sudo python3 zram-tools acl >/dev/null"); err != nil {
+		if err := sh("DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl unzip sudo python3 zram-tools acl poppler-utils >/dev/null"); err != nil {
 			return err
 		}
 	} else {

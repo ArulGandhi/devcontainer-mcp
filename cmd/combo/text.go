@@ -51,6 +51,8 @@ FILES: the store (files tool) is shared and persistent. Keep work in a project f
 new names, and add a line to the project log (files op=note) when you finish or decide something; other threads catch up
 with files op=log. To move bytes from a chat sandbox: with internet, files op=link gives a URL for curl; without it, use
 put_file (inline, up to 8 MB) or import_file (a file attached in this chat). Do file processing in your shell or on a box.
+Make documents (PDF, docx, pptx, xlsx, charts) in your shell, not in a chat sandbox, then LOOK at them with view (pages come
+back as images) and fix what looks wrong before handing them over.
 
 WORKING TOGETHER: say sends a message (with files); delegate op=give hands a task to another agent and tracks it; wait
 blocks until mail, task updates, job results or compute runs arrive. This server cannot start a turn for you: when you

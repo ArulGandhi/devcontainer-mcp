@@ -96,6 +96,9 @@ func New(agent string, w *workspace.W) []mcp.Tool {
 				"id": str("Task id"), "note": str("Result summary or reason"), "all": map[string]any{"type": "boolean"}}, "op"),
 			Call: t.delegate},
 	}
+	if w.Runners[agent] != nil {
+		tools = append(tools, t.viewTool(str, integer, obj))
+	}
 	if w.Sched != nil {
 		tools = append(tools, mcp.Tool{Name: "boxes", Description: "Heavy or long shell work on your boxes: the owner's machines (e.g. raspberrypi, arm64) that run your tasks. " +
 			"Each task is a bash script run as user dev INSIDE a Debian container on the box. You are already in the container: " +

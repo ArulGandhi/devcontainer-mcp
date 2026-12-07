@@ -263,6 +263,12 @@ func up(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		viewer := *host
+		viewer.MaxOutput = 48 << 20 // rendered pages come back as base64
+		if ws.Runners == nil {
+			ws.Runners = map[string]runner.Runner{}
+		}
+		ws.Runners[a] = &viewer
 		tools = append(tools, agenttools.New(a, ws)...)
 		srv, err := mcp.NewServer(tools, logger, 8)
 		if err != nil {
