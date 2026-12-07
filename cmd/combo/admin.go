@@ -49,6 +49,11 @@ func serveAdmin(ctx context.Context, d adminDeps) error {
 	if err != nil {
 		return fmt.Errorf("admin socket: %w", err)
 	}
+	// The run directory is open so agents reach their own sockets; this one is for the owner's group only.
+	if err := os.Chmod(path, 0o660); err != nil {
+		ln.Close()
+		return err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		jobs := map[string]map[string]map[boxes.TaskState]int{}

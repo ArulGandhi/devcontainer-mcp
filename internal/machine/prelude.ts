@@ -1,7 +1,7 @@
 // combo prelude: loaded before every repl run. Everything here is a global.
-// Talks to the combo server over /run/combo/api.sock, which only this agent's machine can reach.
+// Talks to the combo server over the agent's own unix socket, which only this agent's user can reach.
 
-const SOCK = "/run/combo/api.sock";
+const SOCK = process.env.COMBO_SOCK ?? "/run/combo/api.sock";
 
 async function api(path: string, body?: unknown): Promise<any> {
   const init: any = { unix: SOCK, method: body === undefined ? "GET" : "POST" };
@@ -17,20 +17,7 @@ async function api(path: string, body?: unknown): Promise<any> {
 }
 
 const info = await api("/whoami");
-const HUB = "http://combo-hub:3000";
-let hubToken = "";
-try { hubToken = (await Bun.file(`${process.env.HOME}/.config/combo/hub-token`).text()).trim(); } catch {}
-
-async function hubApi(path: string, init: RequestInit = {}): Promise<any> {
-  const r = await fetch(`${HUB}/api/v1${path}`, {
-    ...init,
-    headers: { authorization: `token ${hubToken}`, "content-type": "application/json", ...(init.headers ?? {}) },
-  });
-  const t = await r.text();
-  if (!r.ok) throw new Error(`hub ${r.status}: ${t}`);
-  return t ? JSON.parse(t) : null;
-}
-
+const HUB: string = info.git_url;
 type Spec = { script: string; box?: string; env?: Record<string, string>; timeout_seconds?: number; retries?: number; label?: string };
 type TaskInput = string | Spec;
 const toSpec = (t: TaskInput, o: any = {}): Spec => {
@@ -134,16 +121,12 @@ Object.assign(g, {
 
   hub: {
     url: HUB,
-    api: hubApi,
-    /** Create a repo under your hub account; returns its clone URL (works here and on your boxes). */
-    createRepo: async (name: string, o: { private?: boolean } = {}) => {
-      const r = await hubApi("/user/repos", { method: "POST", body: JSON.stringify({ name, private: o.private ?? false, auto_init: true, default_branch: "main" }) });
-      return `${HUB}/${r.full_name}.git`;
-    },
-    /** Every repo on the hub you can see, as clone URLs. */
-    repos: async () => (await hubApi("/repos/search?limit=50")).data.map((r: any) => `${HUB}/${r.full_name}.git`),
-    /** Give another agent write access to one of your repos. */
-    share: (repo: string, agent: string) => hubApi(`/repos/${info.me}/${repo}/collaborators/${agent}`, { method: "PUT", body: JSON.stringify({ permission: "write" }) }),
+    /** Create a repo you own; returns its clone URL (the same URL works here and on your boxes). */
+    createRepo: async (name: string) => (await api("/repos", { name })).url as string,
+    /** Repos you own or that were shared with you. */
+    repos: async () => (await api("/repos")).map((r: any) => ({ url: r.url, owner: r.owner, shared: r.shared ?? [] })),
+    /** Let another agent read and push one of your repos. */
+    share: (repo: string, agent: string) => api(`/repos/${encodeURIComponent(repo)}/share`, { agent }),
   },
 
   /** One-screen reminder of everything above. */
@@ -159,5 +142,5 @@ const HELP = `globals: me, agents, peers
   everywhere(script)       once on every online box (setup)
   run(script, {box, wait}) one task;  job(id, wait, {full}); jobs(); cancel(id)
   history(n)               recent messages to and from you
-  hub.createRepo(name) hub.repos() hub.share(repo, agent) hub.api(path, init)
+  hub.createRepo(name) hub.repos() hub.share(repo, agent)
 Move work between your machine and boxes with git through the hub (same clone URLs everywhere).`;

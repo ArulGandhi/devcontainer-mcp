@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -26,23 +27,21 @@ import (
 	"github.com/ArulGandhi/devcontainer-mcp/internal/boxes"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/bus"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/devcontainer"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/githost"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/httpguard"
-	"github.com/ArulGandhi/devcontainer-mcp/internal/hub"
-	"github.com/ArulGandhi/devcontainer-mcp/internal/image"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/machine"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/mcp"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/oauth"
-	"github.com/ArulGandhi/devcontainer-mcp/internal/podman"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/runner"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/tunnel"
 )
 
 type upConfig struct {
-	listen, publicURL, tunnel, tunnelDomain, podman string
-	agents                                          []string
-	hubPort                                         int
-	memory, cpus                                    string
-	execTimeout                                     time.Duration
-	interactive                                     bool
+	listen, publicURL, tunnel, tunnelDomain string
+	agents                                  []string
+	memory, swap, cpus                      string
+	execTimeout                             time.Duration
+	interactive                             bool
 }
 
 var agentName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,23}$`)
@@ -55,15 +54,17 @@ func parseUp(args []string) (upConfig, error) {
 	fs.StringVar(&c.tunnel, "tunnel", "auto", `public HTTPS address: "auto" (Tailscale Funnel when Tailscale is up, else none), "tailscale", "ngrok" or "none"`)
 	fs.StringVar(&c.tunnelDomain, "tunnel-domain", "", "static ngrok domain (with -tunnel ngrok)")
 	fs.StringVar(&c.publicURL, "public-url", "", "your own public origin in front of -listen, instead of a tunnel")
-	fs.StringVar(&agents, "agents", "claude,codex", "comma-separated agent names; each gets a machine and an MCP endpoint /mcp/NAME")
-	fs.IntVar(&c.hubPort, "hub-port", 7780, "loopback port for the git hub's web UI")
-	fs.StringVar(&c.memory, "memory", "4g", "memory limit per agent machine")
-	fs.StringVar(&c.cpus, "cpus", "", "CPU limit per agent machine (empty: no limit)")
-	fs.StringVar(&c.podman, "podman", "podman", "podman binary")
+	fs.StringVar(&agents, "agents", "", "comma-separated agent names; each gets a workspace and an MCP endpoint /mcp/NAME (default: the agents from `combo host-setup`, else claude,codex)")
+	fs.StringVar(&c.memory, "memory", "350M", "memory limit per agent (needs the systemd service from host-setup)")
+	fs.StringVar(&c.swap, "swap", "512M", "swap limit per agent")
+	fs.StringVar(&c.cpus, "cpus", "1.5", "CPU limit per agent, in CPUs (empty: no limit)")
 	fs.DurationVar(&c.execTimeout, "exec-timeout", 30*time.Minute, "longest a repl call may run")
 	fs.BoolVar(&c.interactive, "interactive", true, "read approvals typed in this terminal")
 	if err := fs.Parse(args); err != nil {
 		return c, err
+	}
+	if agents == "" {
+		agents = strings.Join(savedAgents(), ",")
 	}
 	for _, a := range strings.Split(agents, ",") {
 		if a = strings.TrimSpace(a); a != "" {
@@ -116,8 +117,8 @@ func up(ctx context.Context, args []string) error {
 	defer ln.Close()
 
 	dir := stateDir()
-	runDir := filepath.Join(dir, "run")
-	if err := os.MkdirAll(runDir, 0o700); err != nil {
+	rundir := runDir()
+	if err := os.MkdirAll(rundir, 0o755); err != nil {
 		return err
 	}
 	logFile, err := os.OpenFile(filepath.Join(dir, "combo.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -127,15 +128,12 @@ func up(ctx context.Context, args []string) error {
 	defer logFile.Close()
 	logger := slog.New(slog.NewJSONHandler(logFile, nil))
 
-	pv, err := image.CheckPodman(ctx, cfg.podman)
-	if err != nil {
-		return err
+	// Agent limits come first: moving this process into its leaf cgroup must happen before it starts others.
+	cgroups, cgErr := runner.SetupCgroups(cfg.agents, runner.Limits{Memory: cfg.memory, MemorySwap: cfg.swap, CPU: cpuMax(cfg.cpus), Pids: "1024"})
+	if cgErr != nil {
+		say("agent limits are off: %v", cgErr)
 	}
-	say("podman %s ok", pv)
-	tag, err := image.Ensure(ctx, cfg.podman, os.Stderr)
-	if err != nil {
-		return err
-	}
+	self, _ := os.Executable()
 
 	// Signing key for login pages and tickets; nothing else to set up: logins are approved, not typed.
 	auth, err := loadOrCreateAuth(filepath.Join(dir, "auth.json"))
@@ -146,13 +144,6 @@ func up(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-
-	h, err := hub.Ensure(ctx, hub.Config{Podman: cfg.podman, HostPort: cfg.hubPort, StateDir: dir, Agents: cfg.agents,
-		Out: func(s string) { say("%s", s) }})
-	if err != nil {
-		return err
-	}
-	say("git hub ready (web UI on %s)", h.LocalURL())
 
 	b, err := bus.New(append(cfg.agents, "owner"))
 	if err != nil {
@@ -204,22 +195,28 @@ func up(ctx context.Context, args []string) error {
 	registerJoin(mux, publicURL, cfg.agents)
 	(&dashboard{session: authServer.OwnerSession, approvals: approvals, sched: sched, bus: b, agents: cfg.agents, publicURL: publicURL}).register(mux)
 
+	git, err := githost.Open(filepath.Join(dir, "git"), auth.SigningKey, publicURL)
+	if err != nil {
+		return err
+	}
+	localGit := "http://" + loopbackAddr(listen) + "/git/"
 	for _, a := range cfg.agents {
-		sock := filepath.Join(runDir, a)
-		info := agentapi.Info{Me: a, Agents: cfg.agents, HubURL: hub.InternalURL, HubUser: a,
-			JoinCmd: fmt.Sprintf("curl -fsSL %s/join/%s | sh", publicURL, a)}
-		if err := agentapi.Listen(ctx, sock, agentapi.Config{Agent: a, Bus: b, Sched: sched, Info: info, Logger: logger}); err != nil {
-			return err
-		}
-		if err := machine.Ensure(ctx, machine.Spec{Podman: cfg.podman, Agent: a, Image: tag, SocketDir: sock, HubToken: h.Token(a),
-			Memory: cfg.memory, CPUs: cfg.cpus}); err != nil {
-			return err
-		}
-		runner, err := podman.New(podman.Config{Binary: cfg.podman, Container: machine.Name(a), MaxOutput: 1 << 20})
+		sock := filepath.Join(rundir, a)
+		host, group, err := agentHost(dir, a)
 		if err != nil {
 			return err
 		}
-		tools, err := devcontainer.New(runner, devcontainer.Options{Timeout: cfg.execTimeout, Logger: logger, Description: replDescription(a, cfg.agents)})
+		host.Env = []string{"COMBO_SOCK=" + filepath.Join(sock, agentapi.SocketName), "COMBO_AGENT=" + a}
+		host.Cgroup, host.Self, host.MaxOutput = cgroups[a], self, 1<<20
+		info := agentapi.Info{Me: a, Agents: cfg.agents, GitURL: git.BaseURL(),
+			JoinCmd: fmt.Sprintf("curl -fsSL %s/join/%s | sh", publicURL, a)}
+		if err := agentapi.Listen(ctx, sock, agentapi.Config{Agent: a, Bus: b, Sched: sched, Git: git, Info: info, Group: group, Logger: logger}); err != nil {
+			return err
+		}
+		if err := machine.Ensure(ctx, machine.Spec{Agent: a, Runner: host, SocketDir: sock, LocalGit: localGit, PublicGit: git.BaseURL() + "/"}); err != nil {
+			return err
+		}
+		tools, err := devcontainer.New(host, devcontainer.Options{Timeout: cfg.execTimeout, Logger: logger, Description: replDescription(a, cfg.agents)})
 		if err != nil {
 			return err
 		}
@@ -230,11 +227,15 @@ func up(ctx context.Context, args []string) error {
 		srv.SetInfo("combo", buildVersion(), instructions(a, cfg.agents))
 		path := "/mcp/" + a
 		mux.Handle(path, authServer.RequireTokenFor(path, srv.HTTPHandlerAt(path)))
-		say("machine %s ready", machine.Name(a))
+		if host.User != "" {
+			say("agent %s ready (user %s)", a, host.User)
+		} else {
+			say("agent %s ready (home %s; run `sudo combo host-setup` to give each agent its own user)", a, host.Home)
+		}
 	}
 
 	// Boxes push and pull git through here, so its body limit is large; everything else stays small.
-	gitProxy := h.GitProxy(func(r *http.Request) (string, bool) {
+	gitProxy := git.Handler(func(r *http.Request) (string, bool) {
 		agent, _, ok := boxAPI.Authenticate(r)
 		return agent, ok
 	}, logger)
@@ -293,7 +294,7 @@ func up(ctx context.Context, args []string) error {
 		}
 	case <-ctx.Done():
 	}
-	say("stopped. Machines and the hub keep running in podman; `combo up` picks them up again.")
+	say("stopped.")
 	return nil
 }
 
@@ -403,4 +404,48 @@ func readApprovals(ctx context.Context, a *approval.Approvals, in io.Reader) {
 		}
 		say("  %s %s", verb, r)
 	}
+}
+
+// agentHost decides how an agent's commands run: as its own user combo-AGENT when host-setup made one
+// (group is then that user's group, which owns the socket directory), else as this user with its own HOME.
+func agentHost(stateDir, agent string) (h *runner.Host, group string, err error) {
+	name := machine.User(agent)
+	if u, err := user.Lookup(name); err == nil {
+		if me, _ := user.Current(); me == nil || me.Username != name {
+			g, err := user.LookupGroupId(u.Gid)
+			if err != nil {
+				return nil, "", err
+			}
+			return &runner.Host{User: name, Home: u.HomeDir}, g.Name, nil
+		}
+	}
+	home := filepath.Join(stateDir, "homes", agent)
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return nil, "", err
+	}
+	return &runner.Host{Home: home}, "", nil
+}
+
+// cpuMax turns "1.5" into cgroup cpu.max "150000 100000".
+func cpuMax(cpus string) string {
+	if cpus == "" {
+		return ""
+	}
+	var f float64
+	if _, err := fmt.Sscan(cpus, &f); err != nil || f <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d 100000", int(f*100000))
+}
+
+// loopbackAddr is how processes on this host reach the listen address.
+func loopbackAddr(listen string) string {
+	host, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return listen
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
 }

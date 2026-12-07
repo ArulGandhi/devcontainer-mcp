@@ -33,7 +33,9 @@ Instance (the machine the agents connect to):
   combo boxes rm AGENT/BOX  remove a box
   combo revoke AGENT|browsers|all   log clients out (they must be approved again)
   combo say AGENT|all MSG   message agents (they see it with wait()/inbox(); their replies to "owner" print in combo up)
-  combo service install     run "combo up" in the background at boot (systemd user service)
+  sudo combo host-setup     make this server a combo host: a system service, one unix user per agent,
+                            zram/swap tuning for small VMs (-agents NAME adds an agent)
+  combo service install     run "combo up" in the background at boot (systemd user service; no sudo)
 
 Box (any other machine with podman):
   curl -fsSL https://INSTANCE/join/AGENT | sh      the easy way: install, join, start
@@ -70,6 +72,10 @@ func main() {
 		err = revokeCmd(args)
 	case "service":
 		err = serviceCmd(args, "up")
+	case "host-setup":
+		err = hostSetupCmd(args)
+	case "cgexec":
+		err = cgexecCmd(args)
 	case "box":
 		err = boxCmd(ctx, args)
 	case "version", "-version", "--version":
@@ -85,10 +91,19 @@ func main() {
 	}
 }
 
-// stateDir holds the instance's secrets and sockets.
+// systemStateDir and systemRunDir are where the system service from `combo host-setup` keeps its state.
+const (
+	systemStateDir = "/var/lib/combo"
+	systemRunDir   = "/run/combo"
+)
+
+// stateDir holds the instance's secrets, repos and files.
 func stateDir() string {
 	if d := os.Getenv("COMBO_HOME"); d != "" {
 		return d
+	}
+	if _, err := os.Stat(filepath.Join(systemStateDir, "host.json")); err == nil {
+		return systemStateDir
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -97,4 +112,15 @@ func stateDir() string {
 	return filepath.Join(home, ".combo")
 }
 
-func adminSocket() string { return filepath.Join(stateDir(), "run", "admin.sock") }
+// runDir holds the sockets: admin.sock for the owner, AGENT/api.sock for each agent.
+func runDir() string {
+	if d := os.Getenv("COMBO_RUN"); d != "" {
+		return d
+	}
+	if stateDir() == systemStateDir {
+		return systemRunDir
+	}
+	return filepath.Join(stateDir(), "run")
+}
+
+func adminSocket() string { return filepath.Join(runDir(), "admin.sock") }

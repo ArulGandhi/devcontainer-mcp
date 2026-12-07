@@ -12,11 +12,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/ArulGandhi/devcontainer-mcp/internal/boxes"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/bus"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/githost"
 )
 
 const (
@@ -29,8 +32,7 @@ const (
 type Info struct {
 	Me      string   `json:"me"`
 	Agents  []string `json:"agents"`
-	HubURL  string   `json:"hub_url,omitempty"`
-	HubUser string   `json:"hub_user,omitempty"`
+	GitURL  string   `json:"git_url,omitempty"` // clone URL prefix: GitURL/OWNER/REPO.git
 	JoinCmd string   `json:"join_cmd,omitempty"` // how the owner adds a box for this agent
 }
 
@@ -38,6 +40,9 @@ type Config struct {
 	Agent  string
 	Bus    *bus.Bus
 	Sched  *boxes.Scheduler // nil disables the box endpoints
+	Git    *githost.Host    // nil disables the repo endpoints
+	// Group, when set, owns the socket directory (mode 0750), so only that group's user gets in.
+	Group string
 	Info   Info
 	Logger *slog.Logger
 }
@@ -95,6 +100,9 @@ func Handler(cfg Config) http.Handler {
 	if cfg.Sched != nil {
 		registerBoxes(mux, me, cfg.Sched)
 	}
+	if cfg.Git != nil {
+		registerGit(mux, me, cfg.Git)
+	}
 	return mux
 }
 
@@ -103,6 +111,19 @@ func Handler(cfg Config) http.Handler {
 func Listen(ctx context.Context, dir string, cfg Config) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	if cfg.Group != "" {
+		g, err := user.LookupGroup(cfg.Group)
+		if err != nil {
+			return err
+		}
+		gid, _ := strconv.Atoi(g.Gid)
+		if err := os.Chown(dir, -1, gid); err != nil {
+			return fmt.Errorf("give %s to group %s: %w", dir, cfg.Group, err)
+		}
+		if err := os.Chmod(dir, 0o750); err != nil {
+			return err
+		}
 	}
 	path := filepath.Join(dir, SocketName)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -194,5 +215,39 @@ func registerBoxes(mux *http.ServeMux, me string, sched *boxes.Scheduler) {
 	})
 	mux.HandleFunc("POST /jobs/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]int{"cancelled": sched.Cancel(me, r.PathValue("id"))})
+	})
+}
+
+// registerGit gives the agent git credentials (for its credential helper) and manages its repos.
+func registerGit(mux *http.ServeMux, me string, g *githost.Host) {
+	mux.HandleFunc("GET /git-credential", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprintf(w, "username=%s\npassword=%s\n", me, g.Token(me))
+	})
+	mux.HandleFunc("GET /repos", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, g.List(me))
+	})
+	mux.HandleFunc("POST /repos", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Name string }
+		if !readJSON(w, r, &req) {
+			return
+		}
+		repo, err := g.Create(me, req.Name)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, repo)
+	})
+	mux.HandleFunc("POST /repos/{name}/share", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Agent string }
+		if !readJSON(w, r, &req) {
+			return
+		}
+		if err := g.Share(me, r.PathValue("name"), req.Agent); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"shared_with": req.Agent})
 	})
 }

@@ -234,8 +234,8 @@ func (r *Runner) ensureContainer(ctx context.Context, tag string, b boxes.BoxSec
 			return err
 		}
 	}
-	// Git through the instance: the hub is reached at <instance>/git/ with this box's token,
-	// under the same URLs the agent uses on its own machine.
+	// Git through the instance: clone URLs are <instance>/git/OWNER/REPO.git everywhere, and the box
+	// authenticates with its own token.
 	// Tasks left from a previous run of this process are orphans: the instance has re-queued them already.
 	const killOrphans = `for p in /proc/[0-9]*; do
   tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -q '^MCP_RUN_ID=' && kill -9 "${p#/proc/}" 2>/dev/null
@@ -247,8 +247,7 @@ done; true`
 git config --global user.name %[1]q
 git config --global user.email %[1]q@combo.local
 git config --global init.defaultBranch main
-git config --global url.%[2]q.insteadOf http://combo-hub:3000/
-git config --global http.%[2]q.extraHeader "Authorization: Bearer $COMBO_BOX_TOKEN"
+git config --global --replace-all http.%[2]q.extraHeader "Authorization: Bearer $COMBO_BOX_TOKEN"
 `, r.Cfg.Agent+"-"+b.Name, strings.TrimSuffix(r.Cfg.Instance, "/")+"/git/")
 	cmd := exec.CommandContext(ctx, r.Podman, "exec", "-i", "--env", "COMBO_BOX_TOKEN", name, "bash", "-s")
 	cmd.Env = append(os.Environ(), "COMBO_BOX_TOKEN="+b.Token)

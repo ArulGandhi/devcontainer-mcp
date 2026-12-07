@@ -12,6 +12,7 @@ import (
 
 	"github.com/ArulGandhi/devcontainer-mcp/internal/mcp"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/podman"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/runner"
 )
 
 const (
@@ -71,14 +72,14 @@ type Options struct {
 }
 
 type service struct {
-	runner *podman.Runner
+	runner runner.Runner
 	opt    Options
 }
 
 // New returns the connector's only tool, repl.
-func New(runner *podman.Runner, opt Options) ([]mcp.Tool, error) {
+func New(r runner.Runner, opt Options) ([]mcp.Tool, error) {
 	switch {
-	case runner == nil:
+	case r == nil:
 		return nil, errors.New("runner is nil")
 	case opt.Logger == nil:
 		return nil, errors.New("logger is nil")
@@ -90,7 +91,7 @@ func New(runner *podman.Runner, opt Options) ([]mcp.Tool, error) {
 	if opt.BackgroundAfter == 0 {
 		opt.BackgroundAfter = defaultBackgroundAfter
 	}
-	s := &service{runner: runner, opt: opt}
+	s := &service{runner: r, opt: opt}
 	desc := "Run TypeScript with bun in the devcontainer. Each call is a fresh program with the home directory as " +
 		"working directory. A run that is still going after 30 seconds is moved to the background and the call returns early " +
 		"unless timeout_seconds is set. Returns exit_code, stdout and stderr."
