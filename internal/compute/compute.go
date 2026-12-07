@@ -622,6 +622,11 @@ func (m *Manager) startCodespace(c workspace.Caller, r *Run, req map[string]any)
 		defer cancel()
 		m.update(r, func() { r.State, r.Started = Running, time.Now().UTC() })
 		args := []string{"codespace", "create", "-R", repo, "--idle-timeout", fmt.Sprintf("%dm", idle), "--retention-period", "1h", "--default-permissions"}
+		if machine == "" {
+			// gh asks interactively when a repo offers several machine types; pick the smallest.
+			out, _, _ := m.cli(ctx, m.Dir, "gh", "api", "repos/"+repo+"/codespaces/machines", "--jq", "[.machines[]] | sort_by(.cpus) | .[0].name")
+			machine = strings.TrimSpace(lastLine(out))
+		}
 		if machine != "" {
 			args = append(args, "-m", machine)
 		}
