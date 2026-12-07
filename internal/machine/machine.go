@@ -4,6 +4,7 @@
 package machine
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"fmt"
@@ -18,11 +19,15 @@ import (
 var prelude []byte
 
 type Spec struct {
-	Agent     string
-	Runner    runner.Runner
-	SocketDir string // directory with the agent's api.sock; prelude.ts is written next to it
-	LocalGit  string // git base reachable from this host, e.g. http://127.0.0.1:7777/git/
-	PublicGit string // canonical clone prefix used everywhere, e.g. https://host/git/
+	// Secrets is KEY=VALUE lines (GH_TOKEN, KAGGLE_*, ...) loaded into every repl run.
+	Secrets []byte
+	// SecretFiles are written to ~/.config/combo/NAME, readable only by the agent (e.g. colab-adc.json).
+	SecretFiles map[string][]byte
+	Agent       string
+	Runner      runner.Runner
+	SocketDir   string // directory with the agent's api.sock; prelude.ts is written next to it
+	LocalGit    string // git base reachable from this host, e.g. http://127.0.0.1:7777/git/
+	PublicGit   string // canonical clone prefix used everywhere, e.g. https://host/git/
 }
 
 // User is the unix user an agent runs as when `combo host-setup` has created it.
@@ -61,6 +66,22 @@ cp "$HOME/bunfig.toml" "$HOME/work/bunfig.toml"
 	}
 	if res.ExitCode != 0 {
 		return fmt.Errorf("set up %s: exit %d: %s", s.Agent, res.ExitCode, strings.TrimSpace(res.Stderr))
+	}
+	// Logins (gh, kaggle, colab) go through stdin into files only this agent can read, never through argv,
+	// which every user on the machine can see. The prelude loads secrets.env into every repl run.
+	files := map[string][]byte{"secrets.env": s.Secrets}
+	for name, data := range s.SecretFiles {
+		files[name] = data
+	}
+	for name, data := range files {
+		if strings.ContainsAny(name, "/'\"") || name == "" {
+			return fmt.Errorf("bad secret file name %q", name)
+		}
+		script := fmt.Sprintf(`umask 077; mkdir -p "$HOME/.config/combo"; cat > "$HOME/.config/combo/%s.tmp" && mv "$HOME/.config/combo/%[1]s.tmp" "$HOME/.config/combo/%[1]s"`, name)
+		res, err := s.Runner.Exec(ctx, bytes.NewReader(data), "sh", "-c", script)
+		if err != nil || res.ExitCode != 0 {
+			return fmt.Errorf("give %s its logins (%s): %v %s", s.Agent, name, err, strings.TrimSpace(res.Stderr))
+		}
 	}
 	return nil
 }

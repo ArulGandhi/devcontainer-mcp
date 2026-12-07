@@ -18,6 +18,8 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -189,6 +191,15 @@ func up(ctx context.Context, args []string) error {
 	ws.Git, ws.Sched = git, sched
 	ws.JoinCmd = func(a string) string { return fmt.Sprintf("curl -fsSL %s/join/%s | sh", publicURL, a) }
 	sched.Wrap = ws.WrapTask
+	hostname, _ := os.Hostname()
+	ws.Server = map[string]any{"name": hostname, "cpus": runtime.NumCPU(), "memory_mb": memTotalMB()}
+	if env, _ := compute.AgentLogins(dir, "/"); len(env) > 0 {
+		for _, line := range strings.Split(strings.TrimSpace(string(env)), "\n") {
+			if k, _, ok := strings.Cut(line, "="); ok {
+				ws.Logins = append(ws.Logins, k)
+			}
+		}
+	}
 
 	approvals := approval.New(approval.DefaultTTL)
 	var resources []string
@@ -240,7 +251,8 @@ func up(ctx context.Context, args []string) error {
 		if err := agentapi.Listen(ctx, sock, agentapi.Config{Agent: a, W: ws, Group: group, Logger: logger}); err != nil {
 			return err
 		}
-		if err := machine.Ensure(ctx, machine.Spec{Agent: a, Runner: host, SocketDir: sock, LocalGit: localGit, PublicGit: git.BaseURL() + "/"}); err != nil {
+		secrets, secretFiles := compute.AgentLogins(dir, host.Home)
+		if err := machine.Ensure(ctx, machine.Spec{Agent: a, Runner: host, Secrets: secrets, SecretFiles: secretFiles, SocketDir: sock, LocalGit: localGit, PublicGit: git.BaseURL() + "/"}); err != nil {
 			return err
 		}
 		tools, err := devcontainer.New(host, devcontainer.Options{Timeout: cfg.execTimeout, Logger: logger, Description: replDescription(a, cfg.agents),
@@ -483,4 +495,19 @@ func loopbackAddr(listen string) string {
 		host = "127.0.0.1"
 	}
 	return net.JoinHostPort(host, port)
+}
+
+// memTotalMB reads MemTotal from /proc/meminfo (0 if unknown).
+func memTotalMB() int {
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemTotal:" {
+			kb, _ := strconv.Atoi(f[1])
+			return kb / 1024
+		}
+	}
+	return 0
 }

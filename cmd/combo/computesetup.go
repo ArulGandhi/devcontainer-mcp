@@ -21,9 +21,12 @@ import (
 func computeCmd(args []string) error {
 	if len(args) < 2 || args[0] != "setup" {
 		return errors.New(`usage:
+  sudo combo compute setup gh                           (paste a GitHub token, or: gh auth token | ssh HOST sudo combo compute setup gh)
   sudo combo compute setup kaggle -username NAME        (then paste the API token from kaggle.com/settings)
   sudo combo compute setup colab -adc FILE              (FILE from: gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory)
   sudo combo compute setup codespaces -repo OWNER/REPO [-machine standardLinux32gb]   (then paste a GitHub token with the codespace scope)
+These are your logins: combo uses them for the compute tool, and each agent's repl gets them too
+(GH_TOKEN, KAGGLE_*, GOOGLE_APPLICATION_CREDENTIALS) in a file only that agent can read.
 Restart afterwards: sudo systemctl restart combo`)
 	}
 	dir := stateDir()
@@ -82,6 +85,15 @@ Restart afterwards: sudo systemctl restart combo`)
 			return err
 		}
 		cfg.Colab.Auth = "adc"
+	case "gh":
+		tok, err := readSecret("GitHub token (or pipe one in: gh auth token | sudo combo compute setup gh): ")
+		if err != nil {
+			return err
+		}
+		files = append(files, filepath.Join(secrets, "gh.env"))
+		if err := os.WriteFile(files[0], []byte("GH_TOKEN="+tok+"\n"), 0o600); err != nil {
+			return err
+		}
 	case "codespaces":
 		if *repo == "" {
 			return errors.New("-repo OWNER/REPO is required")
@@ -96,7 +108,7 @@ Restart afterwards: sudo systemctl restart combo`)
 			return err
 		}
 	default:
-		return fmt.Errorf("unknown provider %q (kaggle, colab, codespaces)", provider)
+		return fmt.Errorf("unknown provider %q (gh, kaggle, colab, codespaces)", provider)
 	}
 	raw, _ := json.MarshalIndent(cfg, "", "  ")
 	if err := os.WriteFile(cfgPath, raw, 0o640); err != nil {

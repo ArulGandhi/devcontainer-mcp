@@ -5,6 +5,15 @@ const SOCK = process.env.COMBO_SOCK ?? "/run/combo/api.sock";
 
 const thread = () => process.env.COMBO_THREAD || "main";
 
+// The owner's logins (GH_TOKEN, KAGGLE_*, GOOGLE_APPLICATION_CREDENTIALS for colab --auth adc), private to this agent.
+try {
+  const env = await Bun.file(`${process.env.HOME}/.config/combo/secrets.env`).text();
+  for (const line of env.split("\n")) {
+    const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
+    if (m && process.env[m[1]] === undefined) process.env[m[1]] = m[2];
+  }
+} catch {}
+
 async function api(path: string, body?: unknown): Promise<any> {
   const init: any = { unix: SOCK, method: body === undefined ? "GET" : "POST", headers: { "x-combo-thread": thread() } };
   if (body !== undefined) {

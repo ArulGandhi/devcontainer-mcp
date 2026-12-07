@@ -62,6 +62,10 @@ type W struct {
 	Compute   Computer
 	JoinCmd   func(agent string) string
 	Log       *slog.Logger
+	// Server describes the instance machine for agents (name, CPUs, memory); Logins names the owner's
+	// login variables each agent's repl has (GH_TOKEN, KAGGLE_USERNAME, ...), never their values.
+	Server map[string]any
+	Logins []string
 
 	mu       sync.Mutex
 	sessions map[string]string // MCP session id -> thread name
@@ -134,6 +138,54 @@ func (w *W) Whoami(c Caller) map[string]any {
 	}
 	if w.Compute != nil {
 		out["compute"] = w.Compute.Providers()
+	}
+	out["where_things_run"] = w.Places(c.Agent)
+	return out
+}
+
+// Places tells an agent, from live state, which machines it has and what runs where. Agents guessed
+// wrong without it (looking for podman inside a box, or using the owner's podman on the server).
+func (w *W) Places(agent string) map[string]any {
+	server := map[string]any{
+		"what_runs_here": "the repl tool and the shared file store",
+		"you_are":        "unix user combo-" + agent + " (home and ~/work persist; other agents can't read them)",
+		"notes": "A small always-on server: fine for glue, files, git, API calls, light Python/TS. " +
+			"Don't run heavy jobs or containers here. You can't use podman/docker here: any podman you see belongs to the owner, not you. " +
+			"Send heavy or long work to boxes (boxes tool) or compute (compute tool).",
+	}
+	for k, v := range w.Server {
+		server[k] = v
+	}
+	if len(w.Logins) > 0 {
+		server["logins"] = "the owner's logins are in your repl's environment: " + strings.Join(w.Logins, ", ") +
+			" (gh, kaggle and colab --auth adc work as the owner)"
+	}
+	out := map[string]any{"server": server}
+	if w.Sched != nil {
+		var list []map[string]any
+		for _, b := range w.Sched.Boxes(agent) {
+			list = append(list, map[string]any{"name": b.Name, "host": b.Host, "online": b.Online, "arch": b.Arch,
+				"host_cpus": b.CPUs, "host_memory_mb": b.MemoryMB, "slots": b.Slots, "running": len(b.Running)})
+		}
+		boxes := map[string]any{
+			"what_runs_here": "bash tasks you send with the boxes tool (op=run)",
+			"how": "Each task runs as user dev INSIDE a Debian container on the box: you are already in the container, " +
+				"so there is no podman or docker in there and you don't need one. sudo apt-get install works. " +
+				"Each task starts in a fresh folder ($COMBO_TASK_DIR): inputs arrive in ./in, put results in ./out and list them in outputs. " +
+				"$COMBO_WORK (~/work) persists between tasks on the same box (clones, caches). " +
+				"Installed: bash, git, curl, jq, python3 + pip/venv, bun, gh (GH_TOKEN set when the box has GitHub access), make, g++.",
+			"yours": list,
+		}
+		if len(list) == 0 {
+			boxes["yours"] = "none online; ask the owner to add one"
+		}
+		out["boxes"] = boxes
+	}
+	if w.Compute != nil {
+		out["compute"] = map[string]any{"providers": w.Compute.Providers(),
+			"what_runs_here": "single runs on Kaggle or Colab GPUs (or a Codespace as a temporary box), through the compute tool"}
+	} else {
+		out["compute"] = "no Kaggle/Colab/Codespaces set up yet"
 	}
 	return out
 }
@@ -470,14 +522,15 @@ func Open(dir, publicURL string, agents []string, key []byte, log *slog.Logger) 
 	return w, nil
 }
 
-// WrapTask turns a box task with inputs or outputs into a bash script that fetches the inputs into
-// ~/work/in/, runs the task, and uploads files matching the output globs to the store, all through signed
-// links, so the box needs no other credentials. The task's exit code is kept.
+// WrapTask turns a box task with inputs or outputs into a bash script that fetches the inputs into in/ of
+// the task's folder (the current directory, fresh for each task), runs the task there, and uploads files
+// matching the output globs (relative to that folder) to the store, all through signed links, so the box
+// needs no other credentials. The task's exit code is kept.
 func (w *W) WrapTask(t boxes.Task) (string, error) {
 	minutes := int(t.Timeout.Minutes()) + 60
 	minutes = min(max(minutes, 60), links.MaxMinutes)
 	var b strings.Builder
-	b.WriteString("set +e\nmkdir -p \"$HOME/work/in\" && cd \"$HOME/work\" || exit 97\n")
+	b.WriteString("set +e\n__combo_dir=$(pwd)\nmkdir -p in out || exit 97\n")
 	for _, in := range t.Inputs {
 		e, err := w.Store.Stat(in, false)
 		if err != nil {
@@ -511,10 +564,10 @@ func (w *W) WrapTask(t boxes.Task) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		b.WriteString("cd \"$HOME/work\"\nshopt -s nullglob globstar\nfor __f in")
+		b.WriteString("cd \"$__combo_dir\" || exit 97\nshopt -s nullglob globstar\nfor __f in")
 		for _, g := range t.Outputs {
 			if strings.Contains(g, "..") || strings.HasPrefix(g, "/") {
-				return "", fmt.Errorf("output glob %q must be relative to ~/work", g)
+				return "", fmt.Errorf("output glob %q must be relative to the task folder", g)
 			}
 			b.WriteString(" " + globq(g))
 		}

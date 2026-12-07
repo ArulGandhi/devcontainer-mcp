@@ -8,6 +8,7 @@
 package compute
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -662,4 +663,30 @@ func (m *Manager) stopCodespace(r *Run) error {
 	}
 	m.finish(r, Cancelled, 0, "codespace deleted", out)
 	return nil
+}
+
+// AgentLogins returns the owner's logins in the form agents get them: KEY=VALUE lines for their environment
+// and files for ~/.config/combo/. home is the agent's home directory (for the Colab credentials path).
+func AgentLogins(stateDir, home string) ([]byte, map[string][]byte) {
+	var env bytes.Buffer
+	files := map[string][]byte{}
+	paths, _ := filepath.Glob(filepath.Join(stateDir, "secrets", "*.env"))
+	for _, p := range paths {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "GOOGLE_APPLICATION_CREDENTIALS=") {
+				continue
+			}
+			env.WriteString(line + "\n")
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(stateDir, "secrets", "colab-adc.json")); err == nil {
+		files["colab-adc.json"] = raw
+		env.WriteString("GOOGLE_APPLICATION_CREDENTIALS=" + filepath.Join(home, ".config", "combo", "colab-adc.json") + "\n")
+	}
+	return env.Bytes(), files
 }

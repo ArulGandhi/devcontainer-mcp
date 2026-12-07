@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
+	"github.com/ArulGandhi/devcontainer-mcp/internal/boxes"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/mcp"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/workspace"
 )
@@ -18,6 +20,7 @@ func TestToolSchemasAreStrictJSONSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ws.Sched = boxes.NewScheduler(log)
 	s, err := mcp.NewServer(New("codex", ws), log, 4)
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +63,9 @@ func TestToolSchemasAreStrictJSONSchema(t *testing.T) {
 		if m, ok := s["items"].(map[string]any); ok {
 			check(name, path+"[]", m)
 		}
+	}
+	if !strings.Contains(string(raw), `"name":"boxes"`) {
+		t.Fatal("boxes tool missing")
 	}
 	for _, tool := range resp.Result.Tools {
 		if tool.InputSchema["type"] != "object" {

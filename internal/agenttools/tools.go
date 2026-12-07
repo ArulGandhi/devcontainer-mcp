@@ -96,13 +96,28 @@ func New(agent string, w *workspace.W) []mcp.Tool {
 			Call: t.delegate},
 	}
 	if w.Sched != nil {
-		tools = append(tools, mcp.Tool{Name: "boxes", Description: "Your boxes (remote machines with podman that work for you) and shell work across them. op:\n" +
-			"  list                          your boxes, online state, arch, slots\n" +
-			"  run tasks [wait]              tasks: [{script, box?, arch?, env?, timeout_seconds?, retries?, label?, inputs?, outputs?, output_dir?}]\n" +
-			"                                inputs = store paths fetched to ~/work/in/; outputs = globs uploaded to the store after\n" +
+		tools = append(tools, mcp.Tool{Name: "boxes", Description: "Heavy or long shell work on your boxes: the owner's machines (e.g. raspberrypi, arm64) that run your tasks. " +
+			"Each task is a bash script run as user dev INSIDE a Debian container on the box. You are already in the container: " +
+			"there is no podman/docker inside and you don't need one. sudo apt-get install works; python3+pip, bun, git, gh, curl, jq are there. " +
+			"Each task starts in a fresh folder: inputs (store paths) arrive in ./in, write results to ./out and list them in outputs " +
+			"(globs relative to the task folder, e.g. out/**); they are uploaded to output_dir in the store (default PROJECT/runs/TASK). " +
+			"~/work ($COMBO_WORK) persists between tasks on a box. op:\n" +
+			"  list                 your boxes: online, arch, CPUs, memory, slots\n" +
+			"  run tasks [wait]     start tasks; returns a job id (results inline if they finish within wait seconds)\n" +
 			"  job id [wait]   jobs   cancel id\n" +
-			"Every task is a bash script; results come back as stdout, stderr and exit code. Use wait(on=[job:ID]) to watch a long job.",
-			InputSchema: obj(map[string]any{"op": str("list, run, job, jobs, cancel"), "tasks": map[string]any{"type": "array", "items": map[string]any{"type": "object"}, "description": "For run"},
+			"Results: stdout, stderr, exit code. For long jobs use wait(on=[job:ID]).",
+			InputSchema: obj(map[string]any{"op": str("list, run, job, jobs, cancel"), "tasks": map[string]any{"type": "array", "description": "For run",
+				"items": map[string]any{"type": "object", "required": []string{"script"}, "properties": map[string]any{
+					"script":          str("bash script"),
+					"box":             str("Run on this box (default: any free one)"),
+					"arch":            str("amd64 or arm64"),
+					"env":             map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Environment variables"},
+					"timeout_seconds": integer("Default 600"),
+					"retries":         integer("Retries if the box disappears (default 0)"),
+					"label":           str("Short name for the task"),
+					"inputs":          arr("Store files fetched to ./in before the script runs"),
+					"outputs":         arr("Globs in the task folder to upload after, e.g. out/**"),
+					"output_dir":      str("Store folder for outputs (default PROJECT/runs/TASK)")}}},
 				"id": str("Job or task id"), "wait": integer("Seconds to wait for results (0-50, default 20)")}, "op"),
 			Call: t.boxes})
 	}

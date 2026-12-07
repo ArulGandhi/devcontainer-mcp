@@ -369,7 +369,16 @@ func (w *worker) run(ctx context.Context, t boxes.Assignment) boxes.Result {
 		}
 		fmt.Fprintf(&script, "export %s=%s\n", k, shellQuote(v))
 	}
-	script.WriteString("cd \"$HOME/work\"\n")
+	// Each task starts in a fresh folder, so files from earlier tasks never mix with its inputs or outputs.
+	// ~/work persists between tasks (clones, caches); task folders older than 3 days are removed.
+	if !validTaskID(t.ID) {
+		return boxes.Result{ID: t.ID, ExitCode: -1, Error: fmt.Sprintf("bad task id %q", t.ID)}
+	}
+	fmt.Fprintf(&script, `export COMBO_WORK="$HOME/work" COMBO_TASK_ID=%[1]s COMBO_BOX=%[2]s
+export COMBO_TASK_DIR="$HOME/work/tasks/%[1]s"
+find "$HOME/work/tasks" -mindepth 1 -maxdepth 1 -type d -mtime +3 -exec rm -rf {} + 2>/dev/null
+rm -rf "$COMBO_TASK_DIR" && mkdir -p "$COMBO_TASK_DIR" && cd "$COMBO_TASK_DIR" || exit 96
+`, t.ID, shellQuote(w.box.Name))
 	script.WriteString(t.Script)
 	res, err := w.exec.Exec(ctx, nil, "bash", "-c", script.String())
 	if err != nil && strings.Contains(err.Error(), "not running") && ctx.Err() == nil {
@@ -428,3 +437,15 @@ func validEnvName(k string) bool {
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func validTaskID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
