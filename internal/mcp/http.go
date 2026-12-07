@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net/http"
 	"slices"
+	"time"
 )
 
 const Path = "/mcp"
@@ -30,7 +31,9 @@ func (s *Server) HTTPHandlerAt(path string) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if v := r.Header.Get("MCP-Protocol-Version"); v != "" && !slices.Contains(supportedVersions, v) {
+		// Clients newer than this server (claude.ai sends 2026-07-28) put their own version in the header; the version
+		// negotiated at initialize decides behaviour. Refuse only malformed versions and ones older than we speak.
+		if v := r.Header.Get("MCP-Protocol-Version"); v != "" && !acceptableVersion(v) {
 			s.log.Warn("unsupported MCP-Protocol-Version", "version", v)
 			http.Error(w, "unsupported MCP-Protocol-Version", http.StatusBadRequest)
 			return
@@ -74,4 +77,12 @@ func newSessionID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return hex.EncodeToString(b[:])
+}
+
+// acceptableVersion: a YYYY-MM-DD version no older than the oldest one this server supports.
+func acceptableVersion(v string) bool {
+	if _, err := time.Parse("2006-01-02", v); err != nil {
+		return false
+	}
+	return v >= slices.Min(supportedVersions)
 }

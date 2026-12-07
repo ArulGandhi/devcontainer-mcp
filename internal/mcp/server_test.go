@@ -242,6 +242,18 @@ func TestHTTPRejectsUnsupportedProtocolHeader(t *testing.T) {
 	}
 }
 
+func TestHTTPAcceptsNewerProtocolHeader(t *testing.T) {
+	h := newServer(t, 1).HTTPHandler()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+}
+
 func TestHTTPNotificationReturnsAccepted(t *testing.T) {
 	h := newServer(t, 1).HTTPHandler()
 	rec := httptest.NewRecorder()
