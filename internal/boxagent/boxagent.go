@@ -195,6 +195,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			errs <- (&worker{r: r, box: b, exec: run, host: host}).loop(ctx)
 		}()
 	}
+	go r.removeOldImages(ctx, tag)
 	wg.Wait()
 	close(errs)
 	for err := range errs {
@@ -461,4 +462,24 @@ func validTaskID(id string) bool {
 		}
 	}
 	return true
+}
+
+// removeOldImages deletes combo box images other than tag. One still used by a container (another agent's
+// box not yet upgraded) fails to delete and is left alone. It never prunes anything else.
+func (r *Runner) removeOldImages(ctx context.Context, tag string) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	time.Sleep(5 * time.Second) // let the containers of this machine settle first
+	out, err := r.podmanCmd(ctx, "images", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference=localhost/combo")
+	if err != nil {
+		return
+	}
+	for _, ref := range strings.Fields(out) {
+		if ref == tag || !strings.HasPrefix(ref, "localhost/combo:") {
+			continue
+		}
+		if _, err := r.podmanCmd(ctx, "image", "rm", ref); err == nil {
+			fmt.Fprintf(r.Out, "removed old box image %s\n", ref)
+		}
+	}
 }

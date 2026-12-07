@@ -289,7 +289,7 @@ func boxClientRun(ctx context.Context, api *boxAPI, args []string) error {
 	}
 	if len(outs) > 0 {
 		task["outputs"] = []string(outs)
-		task["output_dir"] = base + "/out"
+		task["output_dir"] = base + "/results" // outputs keep their paths: -o 'out/**' lands at results/out/...
 	}
 	var sub struct {
 		Job   string   `json:"job"`
@@ -299,7 +299,7 @@ func boxClientRun(ctx context.Context, api *boxAPI, args []string) error {
 		return err
 	}
 	if *detach {
-		fmt.Printf("%s\n(box job %s shows it; box cancel %s stops it; outputs land in the store at %s/out)\n", sub.Job, sub.Job, sub.Job, base)
+		fmt.Printf("%s\n(box job %s shows it; box cancel %s stops it; outputs land in the store at %s/results)\n", sub.Job, sub.Job, sub.Job, base)
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, "box: job %s queued\n", sub.Job)
@@ -324,7 +324,7 @@ func boxClientRun(ctx context.Context, api *boxAPI, args []string) error {
 	os.Stdout.WriteString(t.Stdout)
 	os.Stderr.WriteString(t.Stderr)
 	if len(outs) > 0 {
-		if err := boxFetch(ctx, api, base+"/out"); err != nil {
+		if err := boxFetch(ctx, api, base+"/results"); err != nil {
 			fmt.Fprintf(os.Stderr, "box: could not bring outputs back: %v\n", err)
 		}
 	}
