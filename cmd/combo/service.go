@@ -45,6 +45,9 @@ func serviceCmd(args []string, sub string) error {
 			unit = "combo-box-" + c.Agent
 			pre += "Environment=COMBO_BOX_CONFIG=" + p + "\n"
 		}
+		// Stop only the worker: the containers' conmon processes live in this unit's cgroup, and killing
+		// them breaks the containers ("conmon exited prematurely"). They keep running (--restart=always).
+		pre += "KillMode=process\nTimeoutStopSec=20\n"
 	}
 	home, _ := os.UserHomeDir()
 	dir := filepath.Join(home, ".config", "systemd", "user")
