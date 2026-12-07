@@ -52,7 +52,7 @@ or with <code>combo approve {{.Code}}</code>,
 or on <a href="/approve">the approvals page</a> in a browser you have signed in before.</p>
 <p class="muted">Check that the code matches before approving. This page continues by itself.</p>
 {{else if .Pending}}
-<p>Signed in. Approve only requests you started yourself and whose code you can see on the other screen.</p>
+<p>Signed in. Approve only requests you started yourself and whose code you can see on the other screen. <a href="/">Dashboard</a></p>
 <table>{{range .Pending}}<tr><td><code>{{.Code}}</code></td><td>{{.Kind}}: {{.What}}{{if .Agent}}<br><span class="muted">as {{.Agent}}</span>{{end}}</td>
 <td><form method="post" action="/approve"><input type="hidden" name="csrf" value="{{$.CSRF}}"><input type="hidden" name="code" value="{{.Code}}">
 <button name="action" value="approve">Approve</button> <button name="action" value="deny">Deny</button></form></td></tr>{{end}}</table>
@@ -240,6 +240,8 @@ func (s *Server) setCookie(w http.ResponseWriter, name, value string, maxAge int
 }
 
 // OwnerSession reports whether the request comes from a signed-in owner browser, and its CSRF token.
+func (s *Server) OwnerSession(r *http.Request) (string, bool) { return s.ownerSession(r) }
+
 func (s *Server) ownerSession(r *http.Request) (string, bool) {
 	c, err := r.Cookie(sessionCookie)
 	if err != nil {
@@ -312,5 +314,9 @@ func (s *Server) approveSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg.Logger.Info("request decided in browser", "code", req.Code, "kind", req.Kind, "approved", approve)
-	http.Redirect(w, r, "/approve", http.StatusSeeOther)
+	next := r.PostFormValue("next")
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.HasPrefix(next, "/\\") {
+		next = "/approve"
+	}
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }

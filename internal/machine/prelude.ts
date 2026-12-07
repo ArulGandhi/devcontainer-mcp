@@ -42,12 +42,35 @@ const toSpec = (t: TaskInput, o: any = {}): Spec => {
   return s;
 };
 
-function summarize(job: string, tasks: any[]) {
+const clip = (s: string | undefined, n = 4000) => (s && s.length > n ? s.slice(0, n / 2) + `\n…[${s.length - n} chars cut; full text via job(id)]…\n` + s.slice(-n / 2) : s ?? "");
+
+function summarize(job: string, tasks: any[], full = false) {
   const counts: Record<string, number> = {};
   for (const t of tasks) counts[t.state] = (counts[t.state] ?? 0) + 1;
   const finished = tasks.every((t) => ["done", "failed", "cancelled"].includes(t.state));
   const ok = tasks.every((t) => t.state === "done" && t.exit_code === 0);
-  return { job, finished, ok, counts, tasks };
+  const view = tasks.map((t) => {
+    const v: any = { id: t.id, state: t.state, box: t.box };
+    if (t.label) v.label = t.label;
+    if (t.state === "done" || t.state === "failed") {
+      v.exit_code = t.exit_code;
+      v.stdout = full ? t.stdout : clip(t.stdout);
+      if (t.stderr) v.stderr = full ? t.stderr : clip(t.stderr);
+    }
+    if (t.error) v.error = t.error;
+    if (t.attempts > 1) v.attempts = t.attempts;
+    return v;
+  });
+  const next = finished ? undefined : `not finished yet: call job("${job}") to wait more, cancel("${job}") to stop`;
+  return { job, finished, ok, counts, ...(next ? { next } : {}), tasks: view };
+}
+
+async function needBoxes() {
+  const bs = await api("/boxes");
+  if (!bs.some((b: any) => b.online)) {
+    throw new Error(`you have no online boxes. Ask the owner to add one by running on any machine with podman:\n  ${info.join_cmd}`);
+  }
+  return bs;
 }
 
 const g = globalThis as any;
@@ -72,17 +95,38 @@ Object.assign(g, {
   /** Spread shell tasks over your boxes. Waits up to opts.wait seconds (default 25) and returns what finished.
    *  Each task: a script string, or {script, box, env, timeout_seconds, retries, label}. */
   parallelize: async (tasks: TaskInput[], opts: { wait?: number; timeout?: number; retries?: number; env?: Record<string, string>; box?: string } = {}) => {
+    await needBoxes();
     const { job } = await api("/jobs", { tasks: tasks.map((t) => toSpec(t, opts)) });
     return summarize(job, await api(`/jobs/${job}?wait=${opts.wait ?? 25}`));
   },
   /** Run one shell task on a box (any free one unless opts.box) and wait for it. */
   run: async (script: string, opts: { box?: string; wait?: number; timeout?: number; env?: Record<string, string>; retries?: number } = {}) => {
+    await needBoxes();
     const { job } = await api("/jobs", { tasks: [toSpec(script, opts)] });
     const [t] = await api(`/jobs/${job}?wait=${opts.wait ?? 25}`);
     return t;
   },
   /** A job's tasks; waits up to `wait` seconds for it to finish. */
-  job: async (id: string, wait = 25) => summarize(id, await api(`/jobs/${id}?wait=${wait}`)),
+  job: async (id: string, wait = 25, o: { full?: boolean } = {}) => summarize(id, await api(`/jobs/${id}?wait=${wait}`), o.full),
+  /** One task per item: fn(item, i) returns the script (or a spec). Labels each task with the item. */
+  map: async <T,>(items: T[], fn: (item: T, i: number) => TaskInput, opts: any = {}) => {
+    await needBoxes();
+    const specs = items.map((it, i) => {
+      const s = toSpec(fn(it, i), opts);
+      s.label ??= typeof it === "string" ? it : JSON.stringify(it).slice(0, 80);
+      return s;
+    });
+    const { job } = await api("/jobs", { tasks: specs });
+    return summarize(job, await api(`/jobs/${job}?wait=${opts.wait ?? 25}`));
+  },
+  /** Run the same script once on every online box (setup, installs, cache warm-up). */
+  everywhere: async (script: string, opts: any = {}) => {
+    const bs = (await needBoxes()).filter((b: any) => b.online);
+    const { job } = await api("/jobs", { tasks: bs.map((b: any) => ({ ...toSpec(script, opts), box: b.name, label: b.name })) });
+    return summarize(job, await api(`/jobs/${job}?wait=${opts.wait ?? 60}`));
+  },
+  /** Recent messages you sent or received (default 50). */
+  history: (n = 50) => api(`/history?n=${n}`),
   /** Your jobs with task counts by state. */
   jobs: () => api("/jobs"),
   /** Cancel a job or a single task; running ones are killed on their box. */
@@ -111,6 +155,9 @@ const HELP = `globals: me, agents, peers
   say(text, to="all")      message agents; inbox(); wait(seconds=25); pending()
   boxes()                  your remote boxes
   parallelize(tasks, {wait, timeout, retries, env, box})  shell tasks over your boxes
-  run(script, {box, wait}) one task;  job(id, wait); jobs(); cancel(id)
+  map(items, (item, i) => script, opts)   one task per item, labelled
+  everywhere(script)       once on every online box (setup)
+  run(script, {box, wait}) one task;  job(id, wait, {full}); jobs(); cancel(id)
+  history(n)               recent messages to and from you
   hub.createRepo(name) hub.repos() hub.share(repo, agent) hub.api(path, init)
 Move work between your machine and boxes with git through the hub (same clone URLs everywhere).`;

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,6 +84,34 @@ func serveAdmin(ctx context.Context, d adminDeps) error {
 		}
 		d.sched.Forget(req.Agent, req.Name)
 		writeJSONResp(w, 200, map[string]int{"removed": n})
+	})
+	mux.HandleFunc("POST /revoke", func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ What string }
+		json.NewDecoder(r.Body).Decode(&req)
+		total := 0
+		revoke := func(n int, err error) error { total += n; return err }
+		var err error
+		switch {
+		case req.What == "browsers":
+			err = revoke(d.store.RevokeCredentials("session", "browser"))
+		case req.What == "all":
+			err = revoke(d.store.RevokeCredentials("session", "browser"))
+			for _, a := range d.agents {
+				if err == nil {
+					err = revoke(d.store.RevokeResource(d.publicURL + "/mcp/" + a))
+				}
+			}
+		case slices.Contains(d.agents, req.What):
+			err = revoke(d.store.RevokeResource(d.publicURL + "/mcp/" + req.What))
+		default:
+			writeJSONResp(w, 400, map[string]string{"error": "revoke an agent name, browsers, or all"})
+			return
+		}
+		if err != nil {
+			writeJSONResp(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSONResp(w, 200, map[string]int{"revoked": total})
 	})
 	mux.HandleFunc("POST /say", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ To, Text string }
@@ -257,5 +286,17 @@ func sayCmd(args []string) error {
 		return err
 	}
 	fmt.Println("delivered to", out["delivered_to"])
+	return nil
+}
+
+func revokeCmd(args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: combo revoke AGENT|browsers|all")
+	}
+	var out map[string]int
+	if err := adminCall("POST", "/revoke", map[string]string{"what": args[0]}, &out); err != nil {
+		return err
+	}
+	fmt.Printf("revoked %d token(s)/session(s); affected clients must log in and be approved again\n", out["revoked"])
 	return nil
 }

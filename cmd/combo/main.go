@@ -31,6 +31,7 @@ Instance (the machine the agents connect to):
   combo deny CODE           refuse one
   combo status              agents, boxes, jobs and waiting approvals
   combo boxes rm AGENT/BOX  remove a box
+  combo revoke AGENT|browsers|all   log clients out (they must be approved again)
   combo say AGENT|all MSG   message agents (they see it with wait()/inbox(); their replies to "owner" print in combo up)
   combo service install     run "combo up" in the background at boot (systemd user service)
 
@@ -65,6 +66,8 @@ func main() {
 		err = boxesCmd(args)
 	case "say":
 		err = sayCmd(args)
+	case "revoke":
+		err = revokeCmd(args)
 	case "service":
 		err = serviceCmd(args, "up")
 	case "box":

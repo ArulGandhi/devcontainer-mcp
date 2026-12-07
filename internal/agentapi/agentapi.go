@@ -31,6 +31,7 @@ type Info struct {
 	Agents  []string `json:"agents"`
 	HubURL  string   `json:"hub_url,omitempty"`
 	HubUser string   `json:"hub_user,omitempty"`
+	JoinCmd string   `json:"join_cmd,omitempty"` // how the owner adds a box for this agent
 }
 
 type Config struct {
@@ -82,6 +83,11 @@ func Handler(cfg Config) http.Handler {
 			return // client went away
 		}
 		writeJSON(w, http.StatusOK, nonNil(msgs))
+	})
+	mux.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
+		n := 50
+		fmt.Sscan(r.URL.Query().Get("n"), &n)
+		writeJSON(w, http.StatusOK, nonNil(cfg.Bus.History(me, min(max(n, 1), 500))))
 	})
 	mux.HandleFunc("GET /pending", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, cfg.Bus.Pending())

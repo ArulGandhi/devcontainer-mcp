@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -235,6 +236,13 @@ func (r *Runner) ensureContainer(ctx context.Context, tag string, b boxes.BoxSec
 	}
 	// Git through the instance: the hub is reached at <instance>/git/ with this box's token,
 	// under the same URLs the agent uses on its own machine.
+	// Tasks left from a previous run of this process are orphans: the instance has re-queued them already.
+	const killOrphans = `for p in /proc/[0-9]*; do
+  tr '\0' '\n' < "$p/environ" 2>/dev/null | grep -q '^MCP_RUN_ID=' && kill -9 "${p#/proc/}" 2>/dev/null
+done; true`
+	if out, err := exec.CommandContext(ctx, r.Podman, "exec", name, "sh", "-c", killOrphans).CombinedOutput(); err != nil {
+		return fmt.Errorf("clear old tasks: %v: %s", err, out)
+	}
 	setup := fmt.Sprintf(`set -e
 git config --global user.name %[1]q
 git config --global user.email %[1]q@combo.local
@@ -276,7 +284,7 @@ func (w *worker) loop(ctx context.Context) error {
 			boxes.PollResponse
 			oauthErr
 		}
-		status, err := post(ctx, base+"/box/poll", w.box.Token, boxes.PollRequest{Running: ids, Host: w.host, Slots: w.r.Cfg.Slots}, &resp)
+		status, err := post(ctx, base+"/box/poll", w.box.Token, boxes.PollRequest{Running: ids, Host: w.host, Slots: w.r.Cfg.Slots, CPUs: runtime.NumCPU(), MemoryMB: memoryMB()}, &resp)
 		if status == http.StatusUnauthorized {
 			return fmt.Errorf("box %s was removed from %s; run `combo box join` again", w.box.Name, base)
 		}
@@ -352,6 +360,21 @@ func (w *worker) run(ctx context.Context, t boxes.Assignment) boxes.Result {
 		}
 	}
 	return out
+}
+
+// memoryMB reads the host's total memory from /proc/meminfo; 0 when unknown.
+func memoryMB() int {
+	raw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	var kb int
+	for _, line := range strings.Split(string(raw), "\n") {
+		if strings.HasPrefix(line, "MemTotal:") {
+			fmt.Sscan(strings.TrimPrefix(line, "MemTotal:"), &kb)
+		}
+	}
+	return kb / 1024
 }
 
 func loopbackInstance(instance string) bool {

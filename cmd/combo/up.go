@@ -202,10 +202,12 @@ func up(ctx context.Context, args []string) error {
 	boxAPI := &boxes.API{PublicURL: publicURL, Agents: cfg.agents, Approvals: approvals, Store: store, Sched: sched, Logger: logger}
 	boxAPI.Register(mux)
 	registerJoin(mux, publicURL, cfg.agents)
+	(&dashboard{session: authServer.OwnerSession, approvals: approvals, sched: sched, bus: b, agents: cfg.agents, publicURL: publicURL}).register(mux)
 
 	for _, a := range cfg.agents {
 		sock := filepath.Join(runDir, a)
-		info := agentapi.Info{Me: a, Agents: cfg.agents, HubURL: hub.InternalURL, HubUser: a}
+		info := agentapi.Info{Me: a, Agents: cfg.agents, HubURL: hub.InternalURL, HubUser: a,
+			JoinCmd: fmt.Sprintf("curl -fsSL %s/join/%s | sh", publicURL, a)}
 		if err := agentapi.Listen(ctx, sock, agentapi.Config{Agent: a, Bus: b, Sched: sched, Info: info, Logger: logger}); err != nil {
 			return err
 		}
@@ -347,7 +349,7 @@ func printConnect(publicURL string, agents []string, public bool) {
 		b.WriteString("    (local only: claude.ai, ChatGPT and remote boxes need a public URL; install Tailscale or pass -public-url)\n")
 		fmt.Fprintf(&b, "\n  Add a box on this machine:\n    curl -fsSL %s/join/%s | sh\n", publicURL, first)
 	}
-	fmt.Fprintf(&b, "\n  Browser approvals: %s/approve   Status: combo status   Stop: Ctrl+C\n\n", publicURL)
+	fmt.Fprintf(&b, "\n  Dashboard: %s/  (sign the browser in once by approving its code)   Status: combo status   Stop: Ctrl+C\n\n", publicURL)
 	fmt.Fprint(os.Stderr, b.String())
 }
 

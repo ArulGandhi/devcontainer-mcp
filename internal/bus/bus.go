@@ -21,8 +21,9 @@ type Msg struct {
 }
 
 const (
-	MaxText    = 64 << 10
-	maxPending = 1000
+	MaxText     = 64 << 10
+	maxPending  = 1000
+	historySize = 500
 )
 
 type Bus struct {
@@ -31,6 +32,7 @@ type Bus struct {
 	box    map[string][]Msg
 	notify map[string]chan struct{}
 	seq    int64
+	recent []Msg // the last historySize messages, for dashboards and history()
 	now    func() time.Time
 }
 
@@ -83,7 +85,12 @@ func (b *Bus) Send(from, to, text string) ([]string, error) {
 	}
 	for _, t := range targets {
 		b.seq++
-		b.box[t] = append(b.box[t], Msg{Seq: b.seq, From: from, To: t, Text: text, At: b.now().UTC()})
+		m := Msg{Seq: b.seq, From: from, To: t, Text: text, At: b.now().UTC()}
+		b.box[t] = append(b.box[t], m)
+		b.recent = append(b.recent, m)
+		if len(b.recent) > historySize {
+			b.recent = b.recent[len(b.recent)-historySize:]
+		}
 		close(b.notify[t])
 		b.notify[t] = make(chan struct{})
 	}
@@ -131,4 +138,19 @@ func (b *Bus) Wait(ctx context.Context, me string, timeout time.Duration) ([]Msg
 		}
 	}
 	return b.Take(me), nil
+}
+
+// History returns up to n recent messages, oldest first. With agent set, only those it sent or received.
+func (b *Bus) History(agent string, n int) []Msg {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []Msg
+	for i := len(b.recent) - 1; i >= 0 && len(out) < n; i-- {
+		m := b.recent[i]
+		if agent == "" || m.From == agent || m.To == agent {
+			out = append(out, m)
+		}
+	}
+	slices.Reverse(out)
+	return out
 }

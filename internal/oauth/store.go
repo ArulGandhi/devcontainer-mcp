@@ -274,3 +274,27 @@ func writeSecretFile(path string, data []byte) error {
 	}
 	return nil
 }
+
+// RevokeResource deletes every access and refresh token bound to the resource, so its clients must log in
+// (and be approved) again. It reports how many tokens went.
+func (s *Store) RevokeResource(resource string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for h, rec := range s.st.Access {
+		if rec.Resource == resource {
+			delete(s.st.Access, h)
+			n++
+		}
+	}
+	for h, rec := range s.st.Refresh {
+		if rec.Resource == resource {
+			delete(s.st.Refresh, h)
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return n, s.saveLocked()
+}

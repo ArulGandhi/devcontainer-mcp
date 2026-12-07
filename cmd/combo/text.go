@@ -31,7 +31,7 @@ func replDescription(me string, agents []string) string {
 	return fmt.Sprintf(`Run TypeScript with bun on your own machine (%s). Each call is a fresh program; files persist (~/work is a volume).
 Return values are not printed: console.log what you want to see. A call still running after 30s is backgrounded unless timeout_seconds is set.
 Globals: me, agents, peers; $`+"`shell cmd`"+` (Bun shell); say(text, to="all"), inbox(), wait(seconds=25) for messages from %s and "owner";
-boxes(); parallelize(["script", {script, box, env, timeout_seconds, retries}], {wait}) -> {job, finished, ok, tasks}; run(script, {box}); job(id, wait); jobs(); cancel(id);
+boxes(); parallelize(["script", {script, box, env, timeout_seconds, retries}], {wait}) -> {job, finished, ok, tasks}; map(items, item => script); everywhere(script); run(script, {box}); job(id, wait); jobs(); cancel(id); history();
 hub.createRepo(name) -> clone URL, hub.repos(), hub.share(repo, agent), hub.api(path, init). Git identity and hub credentials are preset, here and on your boxes.
 Example: console.log(await parallelize(["nproc", "uname -a"]))`, me, others(me, agents))
 }

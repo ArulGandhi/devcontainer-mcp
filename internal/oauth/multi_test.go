@@ -102,3 +102,17 @@ func TestMultiPathMetadata(t *testing.T) {
 		t.Fatalf("unknown metadata path: %d", rec.Code)
 	}
 }
+
+func TestRevokeResource(t *testing.T) {
+	f := multiFixture(t)
+	p := newPKCE(t)
+	code := codeFrom(t, f.login(f.loginTicket(p, testPublic+"/mcp/codex"), testPassword, f.currentTOTP()))
+	access, _ := tokensFrom(t, f.exchange(code, p, ""))
+	n, err := f.srv.cfg.Store.RevokeResource(testPublic + "/mcp/codex")
+	if err != nil || n != 2 {
+		t.Fatalf("revoked %d: %v", n, err)
+	}
+	if rec := f.do(http.MethodPost, "/mcp/codex", nil, bearer(access)); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked token still works: %d", rec.Code)
+	}
+}
