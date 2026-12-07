@@ -34,7 +34,18 @@ type tokenRecord struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+// Credential is a long-lived secret that is not an OAuth token: an owner browser session or a box's key.
+// Only its hash is stored.
+type Credential struct {
+	Kind      string    `json:"kind"`
+	Subject   string    `json:"subject"`
+	Agent     string    `json:"agent,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"` // zero means no expiry
+}
+
 type storeState struct {
+	Credentials  map[string]Credential  `json:"credentials,omitempty"`
 	Clients      map[string]Client      `json:"clients"`
 	Access       map[string]tokenRecord `json:"access"`
 	Refresh      map[string]tokenRecord `json:"refresh"`
@@ -69,6 +80,9 @@ func OpenStore(path string) (*Store, error) {
 	}
 	if s.st.Refresh == nil {
 		s.st.Refresh = map[string]tokenRecord{}
+	}
+	if s.st.Credentials == nil {
+		s.st.Credentials = map[string]Credential{}
 	}
 	return s, nil
 }
@@ -129,17 +143,18 @@ func (s *Store) ValidAccess(token, resource string, now time.Time) bool {
 	return ok && now.Before(rec.ExpiresAt) && rec.Resource == resource
 }
 
-// RotateRefresh spends a refresh token and issues a new pair. A refresh token works once.
+// RotateRefresh spends a refresh token and issues a new pair for the same resource. A refresh token works once.
+// An empty resource means the one the token was issued for; any other value must match it.
 func (s *Store) RotateRefresh(token, clientID, resource string, now time.Time, accessTTL, refreshTTL time.Duration) (string, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := hashToken(token)
 	rec, ok := s.st.Refresh[h]
-	if !ok || !now.Before(rec.ExpiresAt) || rec.ClientID != clientID || rec.Resource != resource {
+	if !ok || !now.Before(rec.ExpiresAt) || rec.ClientID != clientID || resource != "" && rec.Resource != resource {
 		return "", "", errInvalidGrant
 	}
 	delete(s.st.Refresh, h)
-	return s.issueLocked(clientID, resource, now, accessTTL, refreshTTL)
+	return s.issueLocked(clientID, rec.Resource, now, accessTTL, refreshTTL)
 }
 
 func (s *Store) TOTPStep() int64 {
@@ -155,7 +170,72 @@ func (s *Store) SetTOTPStep(step int64) error {
 	return s.saveLocked()
 }
 
+// IssueCredential creates a secret for c and returns it; only its hash is kept.
+func (s *Store) IssueCredential(c Credential) (string, error) {
+	secret, err := newToken()
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneLocked(time.Now())
+	s.st.Credentials[hashToken(secret)] = c
+	if err := s.saveLocked(); err != nil {
+		return "", err
+	}
+	return secret, nil
+}
+
+// LookupCredential returns the live credential of this kind that the secret belongs to.
+func (s *Store) LookupCredential(kind, secret string, now time.Time) (Credential, bool) {
+	if secret == "" {
+		return Credential{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.st.Credentials[hashToken(secret)]
+	if !ok || c.Kind != kind || !c.ExpiresAt.IsZero() && !now.Before(c.ExpiresAt) {
+		return Credential{}, false
+	}
+	return c, true
+}
+
+// Credentials lists live credentials of a kind.
+func (s *Store) Credentials(kind string) []Credential {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Credential
+	for _, c := range s.st.Credentials {
+		if c.Kind == kind {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// RevokeCredentials removes every credential of the kind whose subject matches and reports how many went.
+func (s *Store) RevokeCredentials(kind, subject string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for h, c := range s.st.Credentials {
+		if c.Kind == kind && c.Subject == subject {
+			delete(s.st.Credentials, h)
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return n, s.saveLocked()
+}
+
 func (s *Store) pruneLocked(now time.Time) {
+	for h, c := range s.st.Credentials {
+		if !c.ExpiresAt.IsZero() && !now.Before(c.ExpiresAt) {
+			delete(s.st.Credentials, h)
+		}
+	}
 	for h, rec := range s.st.Access {
 		if !now.Before(rec.ExpiresAt) {
 			delete(s.st.Access, h)

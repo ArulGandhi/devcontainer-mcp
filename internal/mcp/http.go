@@ -13,9 +13,12 @@ const Path = "/mcp"
 
 // HTTPHandler serves the MCP endpoint over Streamable HTTP. Every reply is a single JSON object,
 // so the server never opens an event stream and answers GET with 405.
-func (s *Server) HTTPHandler() http.Handler {
+func (s *Server) HTTPHandler() http.Handler { return s.HTTPHandlerAt(Path) }
+
+// HTTPHandlerAt is HTTPHandler served at another path.
+func (s *Server) HTTPHandlerAt(path string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != Path {
+		if r.URL.Path != path {
 			http.NotFound(w, r)
 			return
 		}

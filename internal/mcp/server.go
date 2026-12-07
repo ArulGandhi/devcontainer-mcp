@@ -49,6 +49,8 @@ type envelope struct {
 }
 
 type Server struct {
+	name, version, instructions string
+
 	tools  []Tool
 	byName map[string]Tool
 	log    *slog.Logger
@@ -72,7 +74,13 @@ func NewServer(tools []Tool, log *slog.Logger, maxConcurrent int) (*Server, erro
 		}
 		byName[t.Name] = t
 	}
-	return &Server{tools: tools, byName: byName, log: log, slots: make(chan struct{}, maxConcurrent)}, nil
+	return &Server{name: serverName, version: serverVersion, instructions: instructions,
+		tools: tools, byName: byName, log: log, slots: make(chan struct{}, maxConcurrent)}, nil
+}
+
+// SetInfo changes what initialize reports: the server's name, version and instructions for the model.
+func (s *Server) SetInfo(name, version, instructions string) {
+	s.name, s.version, s.instructions = name, version, instructions
 }
 
 // Handle answers one JSON-RPC message. It returns nil when the message needs no reply (notifications and client responses).
@@ -126,8 +134,8 @@ func (s *Server) initialize(id, params json.RawMessage) *response {
 	return result(id, map[string]any{
 		"protocolVersion": version,
 		"capabilities":    map[string]any{"tools": map[string]any{}},
-		"serverInfo":      map[string]any{"name": serverName, "version": serverVersion},
-		"instructions":    instructions,
+		"serverInfo":      map[string]any{"name": s.name, "version": s.version},
+		"instructions":    s.instructions,
 	})
 }
 

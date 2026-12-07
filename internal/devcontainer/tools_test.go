@@ -148,6 +148,9 @@ func TestRejectsOversizedCode(t *testing.T) {
 }
 
 func TestStopsAtTimeoutSeconds(t *testing.T) {
+	if _, err := exec.LookPath("bun"); err != nil {
+		t.Skip("needs bun on the host: the fake podman runs the code here")
+	}
 	tool, _ := newRepl(t)
 	t.Setenv("HOME", t.TempDir())
 	start := time.Now()

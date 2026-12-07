@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ArulGandhi/devcontainer-mcp/internal/approval"
 )
 
 const (
@@ -31,6 +33,16 @@ const (
 
 type Config struct {
 	PublicURL string
+	// Resources are the protected paths under PublicURL, one per identity a token can be bound to,
+	// e.g. "/mcp/claude" and "/mcp/codex". Empty means the single resource "/mcp".
+	Resources []string
+	// Labels optionally names each resource on the login page when the client did not say which one it wants.
+	Labels map[string]string
+	// Title heads the login page. Empty means "devcontainer-mcp".
+	Title string
+	// Approvals, when set, replaces the password and authenticator code: logins are approved by the owner
+	// from the terminal or a signed-in browser. The auth file then needs only its signing key.
+	Approvals *approval.Approvals
 	Auth      AuthFile
 	Store     *Store
 	Logger    *slog.Logger
@@ -38,11 +50,12 @@ type Config struct {
 }
 
 type Server struct {
-	cfg      Config
-	resource string
+	cfg       Config
+	resources []string // absolute resource URLs, in Config.Resources order
 
 	mu          sync.Mutex
 	codes       map[string]authCode
+	waiting     map[string]authParams // approval ID -> the authorization it will complete
 	failures    int
 	lockedUntil time.Time
 }
@@ -70,8 +83,12 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Logger == nil {
 		return nil, errors.New("logger is nil")
 	}
-	if err := cfg.Auth.Validate(); err != nil {
-		return nil, err
+	if cfg.Approvals == nil {
+		if err := cfg.Auth.Validate(); err != nil {
+			return nil, err
+		}
+	} else if len(cfg.Auth.SigningKey) < 32 {
+		return nil, errors.New("auth file has no signing key")
 	}
 	pub, err := url.Parse(cfg.PublicURL)
 	if err != nil || pub.Host == "" || pub.Path != "" && pub.Path != "/" || pub.RawQuery != "" || pub.Fragment != "" {
@@ -84,31 +101,61 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if len(cfg.Resources) == 0 {
+		cfg.Resources = []string{"/mcp"}
+	}
+	resources := make([]string, 0, len(cfg.Resources))
+	for _, p := range cfg.Resources {
+		if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "?# ") || slices.Contains(resources, cfg.PublicURL+p) {
+			return nil, fmt.Errorf("resource path %q must start with / and be unique", p)
+		}
+		resources = append(resources, cfg.PublicURL+p)
+	}
 	return &Server{
-		cfg:      cfg,
-		resource: cfg.PublicURL + "/mcp",
-		codes:    map[string]authCode{},
+		cfg:       cfg,
+		resources: resources,
+		codes:     map[string]authCode{},
+		waiting:   map[string]authParams{},
 	}, nil
 }
 
 func (s *Server) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", s.protectedResourceMetadata)
+	mux.HandleFunc("GET /.well-known/oauth-protected-resource/", s.protectedResourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-authorization-server", s.authServerMetadata)
 	mux.HandleFunc("POST /register", s.register)
-	mux.HandleFunc("GET /authorize", s.authorizeForm)
-	mux.HandleFunc("POST /authorize", s.authorizeSubmit)
+	if s.cfg.Approvals != nil {
+		mux.HandleFunc("GET /authorize", s.approveAuthorizeForm)
+		mux.HandleFunc("POST /authorize", s.approvePick)
+		mux.HandleFunc("GET /authorize/wait", s.approveWait)
+		mux.HandleFunc("GET /approve", s.approvePage)
+		mux.HandleFunc("POST /approve", s.approveSubmit)
+	} else {
+		mux.HandleFunc("GET /authorize", s.authorizeForm)
+		mux.HandleFunc("POST /authorize", s.authorizeSubmit)
+	}
 	mux.HandleFunc("POST /token", s.token)
 }
 
-// RequireToken lets a request through only with a live access token issued for this resource.
+// RequireToken guards the first (or only) resource. See RequireTokenFor.
 func (s *Server) RequireToken(next http.Handler) http.Handler {
+	return s.RequireTokenFor(s.cfg.Resources[0], next)
+}
+
+// RequireTokenFor lets a request through only with a live access token issued for the resource at path.
+// A token for another resource is refused, so each resource is its own identity.
+func (s *Server) RequireTokenFor(path string, next http.Handler) http.Handler {
+	resource := s.cfg.PublicURL + path
+	if !slices.Contains(s.resources, resource) {
+		panic("oauth: RequireTokenFor on unconfigured resource " + path)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, present := bearerToken(r)
 		switch {
 		case !present:
-			s.challenge(w, "")
-		case !s.cfg.Store.ValidAccess(token, s.resource, s.cfg.Now()):
-			s.challenge(w, "invalid_token")
+			s.challenge(w, path, "")
+		case !s.cfg.Store.ValidAccess(token, resource, s.cfg.Now()):
+			s.challenge(w, path, "invalid_token")
 		default:
 			next.ServeHTTP(w, r)
 		}
@@ -121,9 +168,9 @@ func (s *Server) refuse(w http.ResponseWriter, grant string, status int, code, d
 	oauthError(w, status, code, desc)
 }
 
-func (s *Server) challenge(w http.ResponseWriter, errCode string) {
-	s.cfg.Logger.Warn("mcp request unauthorized", "error", errCode)
-	value := fmt.Sprintf(`Bearer resource_metadata="%s/.well-known/oauth-protected-resource"`, s.cfg.PublicURL)
+func (s *Server) challenge(w http.ResponseWriter, path, errCode string) {
+	s.cfg.Logger.Warn("mcp request unauthorized", "resource", path, "error", errCode)
+	value := fmt.Sprintf(`Bearer resource_metadata="%s"`, s.metadataURL(path))
 	if errCode != "" {
 		value += fmt.Sprintf(`, error="%s"`, errCode)
 	}
@@ -139,9 +186,26 @@ func bearerToken(r *http.Request) (string, bool) {
 	return token, true
 }
 
+// metadataURL is the RFC 9728 metadata location for a resource. With one resource it keeps the bare
+// well-known path, so existing single-resource clients see no change.
+func (s *Server) metadataURL(path string) string {
+	if len(s.resources) == 1 {
+		return s.cfg.PublicURL + "/.well-known/oauth-protected-resource"
+	}
+	return s.cfg.PublicURL + "/.well-known/oauth-protected-resource" + path
+}
+
 func (s *Server) protectedResourceMetadata(w http.ResponseWriter, r *http.Request) {
+	resource := s.resources[0]
+	if suffix := strings.TrimPrefix(r.URL.Path, "/.well-known/oauth-protected-resource"); suffix != "" {
+		resource = s.cfg.PublicURL + suffix
+		if !slices.Contains(s.resources, resource) {
+			http.NotFound(w, r)
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"resource":                 s.resource,
+		"resource":                 resource,
 		"authorization_servers":    []string{s.cfg.PublicURL},
 		"bearer_methods_supported": []string{"header"},
 	})
@@ -190,14 +254,20 @@ func (s *Server) validateAuth(q url.Values) (authParams, error) {
 	if q.Get("code_challenge") == "" || q.Get("code_challenge_method") != "S256" {
 		return authParams{}, errors.New("PKCE with code_challenge_method S256 is required")
 	}
-	if q.Get("resource") != s.resource {
-		return authParams{}, fmt.Errorf("resource must be %s", s.resource)
+	resource := q.Get("resource")
+	switch {
+	case resource == "" && len(s.resources) == 1:
+		resource = s.resources[0]
+	case resource == "":
+		// The client did not say; the login page asks which identity to grant.
+	case !slices.Contains(s.resources, resource):
+		return authParams{}, fmt.Errorf("resource must be one of %s", strings.Join(s.resources, ", "))
 	}
 	return authParams{
 		clientID:    clientID,
 		redirectURI: redirect,
 		challenge:   q.Get("code_challenge"),
-		resource:    s.resource,
+		resource:    resource,
 		state:       q.Get("state"),
 	}, nil
 }
@@ -206,26 +276,29 @@ var loginPage = template.Must(template.New("login").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Sign in</title>
 <style>body{font-family:system-ui,sans-serif;max-width:360px;margin:4rem auto;padding:0 1rem}
-input{width:100%;padding:.6rem;margin:.3rem 0 1rem;box-sizing:border-box;font-size:1rem}
+input,select{width:100%;padding:.6rem;margin:.3rem 0 1rem;box-sizing:border-box;font-size:1rem}
 button{padding:.6rem 1.2rem;font-size:1rem}.err{color:#b00020}</style>
 </head><body>
-<h1>devcontainer-mcp</h1>
+<h1>{{.Title}}</h1>
 <p>Sign in to authorize this client.</p>
 {{if .Error}}<p class="err">{{.Error}}</p>{{end}}
 <form method="post" action="/authorize" autocomplete="off">
 <input type="hidden" name="ticket" value="{{.Ticket}}">
+{{if .Choices}}<label>Connect as<select name="resource" required>{{range .Choices}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select></label>
+{{else if .Grant}}<p>Access for <b>{{.Grant}}</b></p>{{end}}
 <label>Password<input type="password" name="password" required autofocus></label>
 <label>Authenticator code<input type="text" name="totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required></label>
 <button type="submit">Sign in</button>
 </form></body></html>`))
 
 func (s *Server) authorizeForm(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.validateAuth(r.URL.Query()); err != nil {
+	params, err := s.validateAuth(r.URL.Query())
+	if err != nil {
 		http.Error(w, "invalid authorization request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	ticket := s.sealTicket(r.URL.RawQuery, s.cfg.Now().Add(ticketTTL))
-	s.renderLogin(w, http.StatusOK, ticket, "")
+	s.renderLogin(w, http.StatusOK, ticket, params.resource, "")
 }
 
 func (s *Server) authorizeSubmit(w http.ResponseWriter, r *http.Request) {
@@ -245,19 +318,28 @@ func (s *Server) authorizeSubmit(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid authorization request: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	granted := params.resource
+	if granted == "" {
+		granted = r.PostFormValue("resource")
+		if !slices.Contains(s.resources, granted) {
+			s.renderLogin(w, http.StatusBadRequest, ticket, "", "Choose who to connect as.")
+			return
+		}
+		params.resource = granted
+	}
 	now := s.cfg.Now()
 	if s.locked(now) {
-		s.renderLogin(w, http.StatusTooManyRequests, ticket, "Too many failed attempts. Wait a few minutes and try again.")
+		s.renderLogin(w, http.StatusTooManyRequests, ticket, granted, "Too many failed attempts. Wait a few minutes and try again.")
 		return
 	}
 	if !s.checkLogin(r.PostFormValue("password"), r.PostFormValue("totp"), now) {
 		s.recordFailure(now)
 		s.cfg.Logger.Warn("login failed", "remote", r.RemoteAddr)
-		s.renderLogin(w, http.StatusUnauthorized, ticket, "Wrong password or authenticator code.")
+		s.renderLogin(w, http.StatusUnauthorized, ticket, granted, "Wrong password or authenticator code.")
 		return
 	}
 	s.resetFailures()
-	s.cfg.Logger.Info("login ok")
+	s.cfg.Logger.Info("login ok", "resource", params.resource)
 	code, err := s.issueCode(params, now)
 	if err != nil {
 		oauthError(w, http.StatusInternalServerError, "server_error", "")
@@ -278,14 +360,39 @@ func (s *Server) authorizeSubmit(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
 
-func (s *Server) renderLogin(w http.ResponseWriter, status int, ticket, msg string) {
+type choice struct{ Value, Label string }
+
+func (s *Server) label(resource string) string {
+	path := strings.TrimPrefix(resource, s.cfg.PublicURL)
+	if l := s.cfg.Labels[path]; l != "" {
+		return l
+	}
+	return path
+}
+
+// renderLogin shows the login form. resource is the identity being granted; empty with several
+// resources makes the form ask for one.
+func (s *Server) renderLogin(w http.ResponseWriter, status int, ticket, resource, msg string) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
-	if err := loginPage.Execute(w, map[string]string{"Ticket": ticket, "Error": msg}); err != nil {
+	data := map[string]any{"Ticket": ticket, "Error": msg, "Title": s.cfg.Title}
+	if data["Title"] == "" {
+		data["Title"] = "devcontainer-mcp"
+	}
+	if resource == "" && len(s.resources) > 1 {
+		var cs []choice
+		for _, res := range s.resources {
+			cs = append(cs, choice{Value: res, Label: s.label(res)})
+		}
+		data["Choices"] = cs
+	} else if len(s.resources) > 1 {
+		data["Grant"] = s.label(resource)
+	}
+	if err := loginPage.Execute(w, data); err != nil {
 		s.cfg.Logger.Error("render login", "error", err)
 	}
 }
@@ -483,11 +590,12 @@ func (s *Server) exchangeCode(w http.ResponseWriter, r *http.Request, clientID s
 }
 
 func (s *Server) refreshToken(w http.ResponseWriter, r *http.Request, clientID string) {
-	if res := r.PostFormValue("resource"); res != "" && res != s.resource {
+	res := r.PostFormValue("resource")
+	if res != "" && !slices.Contains(s.resources, res) {
 		s.refuse(w, "refresh_token", http.StatusBadRequest, "invalid_target", "resource does not match")
 		return
 	}
-	access, refresh, err := s.cfg.Store.RotateRefresh(r.PostFormValue("refresh_token"), clientID, s.resource, s.cfg.Now(), accessTTL, refreshTTL)
+	access, refresh, err := s.cfg.Store.RotateRefresh(r.PostFormValue("refresh_token"), clientID, res, s.cfg.Now(), accessTTL, refreshTTL)
 	switch {
 	case errors.Is(err, errInvalidGrant):
 		s.refuse(w, "refresh_token", http.StatusBadRequest, "invalid_grant", "refresh token is unknown, used, or expired")

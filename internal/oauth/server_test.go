@@ -34,28 +34,42 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	return newFixtureWith(t, nil)
+}
+
+// newFixtureWith lets a test change the config; with Resources set it guards each one at its own path.
+func newFixtureWith(t *testing.T, edit func(*Config)) *fixture {
+	t.Helper()
 	auth, _, secret := issuedSecret(t)
 	store, err := OpenStore(filepath.Join(t.TempDir(), "state.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &fixture{t: t, auth: auth, secret: secret, now: time.Now()}
-	srv, err := New(Config{
+	cfg := Config{
 		PublicURL: testPublic,
 		Auth:      auth,
 		Store:     store,
 		Logger:    slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:       func() time.Time { return f.now },
-	})
+	}
+	if edit != nil {
+		edit(&cfg)
+	}
+	srv, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.srv = srv
 	f.mux = http.NewServeMux()
 	srv.Register(f.mux)
-	f.mux.Handle("/mcp", srv.RequireToken(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})))
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	if len(cfg.Resources) == 0 {
+		f.mux.Handle("/mcp", srv.RequireToken(ok))
+	}
+	for _, path := range cfg.Resources {
+		f.mux.Handle(path, srv.RequireTokenFor(path, ok))
+	}
 	return f
 }
 

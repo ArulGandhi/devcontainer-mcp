@@ -145,6 +145,18 @@ func (a AuthFile) OTPAuthURI(issuer, account string) string {
 }
 
 func LoadAuthFile(path string) (AuthFile, error) {
+	a, err := LoadSigningFile(path)
+	if err != nil {
+		return a, err
+	}
+	if err := a.validateLogin(); err != nil {
+		return AuthFile{}, err
+	}
+	return a, nil
+}
+
+// LoadSigningFile reads an auth file that may hold only the signing key, as approval mode needs.
+func LoadSigningFile(path string) (AuthFile, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return AuthFile{}, fmt.Errorf("auth file: %w", err)
@@ -159,9 +171,6 @@ func LoadAuthFile(path string) (AuthFile, error) {
 	var a AuthFile
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return AuthFile{}, fmt.Errorf("auth file %s: %w", path, err)
-	}
-	if err := a.validateLogin(); err != nil {
-		return AuthFile{}, err
 	}
 	return a, nil
 }

@@ -66,6 +66,8 @@ type Options struct {
 	// BackgroundAfter is how long a run without timeout_seconds stays in the foreground. Zero means 30s.
 	BackgroundAfter time.Duration
 	Logger          *slog.Logger
+	// Description replaces the repl tool's description; empty keeps the default.
+	Description string
 }
 
 type service struct {
@@ -89,12 +91,16 @@ func New(runner *podman.Runner, opt Options) ([]mcp.Tool, error) {
 		opt.BackgroundAfter = defaultBackgroundAfter
 	}
 	s := &service{runner: runner, opt: opt}
+	desc := "Run TypeScript with bun in the devcontainer. Each call is a fresh program with the home directory as " +
+		"working directory. A run that is still going after 30 seconds is moved to the background and the call returns early " +
+		"unless timeout_seconds is set. Returns exit_code, stdout and stderr."
+	if opt.Description != "" {
+		desc = opt.Description
+	}
 	return []mcp.Tool{
 		{
-			Name: "repl",
-			Description: "Run TypeScript with bun in the devcontainer. Each call is a fresh program with the home directory as " +
-				"working directory. A run that is still going after 30 seconds is moved to the background and the call returns early " +
-				"unless timeout_seconds is set. Returns exit_code, stdout and stderr.",
+			Name:        "repl",
+			Description: desc,
 			InputSchema: objectSchema(map[string]any{
 				"code": map[string]any{
 					"type":        "string",
