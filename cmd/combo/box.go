@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"runtime"
 	"strings"
@@ -46,6 +47,8 @@ func boxJoin(ctx context.Context, args []string) error {
 	name := fs.String("name", "", "box name prefix (default: host name)")
 	memory := fs.String("memory", "", "memory limit per box, e.g. 4g (default: none)")
 	cpus := fs.String("cpus", "", "CPU limit per box, e.g. 2 (default: none)")
+	requireMount := fs.String("require-mount", "", "only run while this path is mounted (e.g. /mnt/ssd holding podman's storage)")
+	github := fs.Bool("github", false, "give tasks GitHub access with this machine's gh login (gh auth token) or $GH_TOKEN")
 	ticket := fs.String("ticket", os.Getenv("COMBO_JOIN_TICKET"), "pre-approved join ticket from the instance (for boxes it starts itself)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
@@ -102,6 +105,20 @@ func boxJoin(ctx context.Context, args []string) error {
 	}
 	if *cpus != "" {
 		cfg.CPUs = *cpus
+	}
+	if *requireMount != "" {
+		cfg.RequireMount = *requireMount
+	}
+	if *github {
+		tok := os.Getenv("GH_TOKEN")
+		if tok == "" {
+			out, err := exec.Command("gh", "auth", "token").Output()
+			if err != nil {
+				return fmt.Errorf("-github: no $GH_TOKEN and `gh auth token` failed (%v); log in with gh first", err)
+			}
+			tok = strings.TrimSpace(string(out))
+		}
+		cfg.GitHubToken = tok
 	}
 	if err := boxagent.Save(boxagent.DefaultPath(), cfg); err != nil {
 		return err

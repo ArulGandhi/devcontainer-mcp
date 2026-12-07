@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/ArulGandhi/devcontainer-mcp/internal/boxagent"
+
 	"errors"
 	"fmt"
 	"os"
@@ -33,6 +35,12 @@ func serviceCmd(args []string, sub string) error {
 	} else {
 		extra = strings.TrimSpace("-interactive=false " + extra)
 	}
+	pre := ""
+	if sub == "box run" {
+		if c, err := boxagent.Load(boxagent.DefaultPath()); err == nil && c.RequireMount != "" {
+			pre = "ExecStartPre=/usr/bin/mountpoint -q " + c.RequireMount + "\n"
+		}
+	}
 	home, _ := os.UserHomeDir()
 	dir := filepath.Join(home, ".config", "systemd", "user")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -44,14 +52,14 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=%s %s %s
+%sExecStart=%s %s %s
 Restart=always
 RestartSec=5
 Environment=PATH=%s
 
 [Install]
 WantedBy=default.target
-`, desc, exe, sub, extra, os.Getenv("PATH"))
+`, desc, pre, exe, sub, extra, os.Getenv("PATH"))
 	if err := os.WriteFile(filepath.Join(dir, unit+".service"), []byte(content), 0o644); err != nil {
 		return err
 	}

@@ -34,6 +34,10 @@ type Config struct {
 	Slots    int               `json:"slots"`
 	Memory   string            `json:"memory"` // podman --memory per box, e.g. "4g"
 	CPUs     string            `json:"cpus"`   // podman --cpus per box, e.g. "2"
+	// RequireMount: the service won't start unless this path is a mount point (e.g. an SSD that holds podman's storage).
+	RequireMount string `json:"require_mount,omitempty"`
+	// GitHubToken, if set, lets tasks use GitHub with git (https) and the GH_TOKEN variable.
+	GitHubToken string `json:"github_token,omitempty"`
 }
 
 func DefaultPath() string {
@@ -251,8 +255,15 @@ git config --global user.email %[1]q@combo.local
 git config --global init.defaultBranch main
 git config --global --replace-all http.%[2]q.extraHeader "Authorization: Bearer $COMBO_BOX_TOKEN"
 `, r.Cfg.Agent+"-"+b.Name, strings.TrimSuffix(r.Cfg.Instance, "/")+"/git/")
-	cmd := exec.CommandContext(ctx, r.Podman, "exec", "-i", "--env", "COMBO_BOX_TOKEN", name, "bash", "-s")
-	cmd.Env = append(os.Environ(), "COMBO_BOX_TOKEN="+b.Token)
+	if r.Cfg.GitHubToken != "" {
+		setup += `git config --global --replace-all credential.https://github.com.helper '!f() { [ "$1" = get ] && echo username=x-access-token && echo "password=$(cat ~/.config/combo/github-token)"; }; f'
+mkdir -p ~/.config/combo && umask 077 && printf '%s' "$COMBO_GH" > ~/.config/combo/github-token
+`
+	} else {
+		setup += "rm -f ~/.config/combo/github-token; git config --global --unset-all credential.https://github.com.helper || true\n"
+	}
+	cmd := exec.CommandContext(ctx, r.Podman, "exec", "-i", "--env", "COMBO_BOX_TOKEN", "--env", "COMBO_GH", name, "bash", "-s")
+	cmd.Env = append(os.Environ(), "COMBO_BOX_TOKEN="+b.Token, "COMBO_GH="+r.Cfg.GitHubToken)
 	cmd.Stdin = strings.NewReader(setup)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git setup: %v: %s", err, out)
@@ -343,6 +354,9 @@ func (w *worker) start(ctx context.Context, base string, t boxes.Assignment) {
 
 func (w *worker) run(ctx context.Context, t boxes.Assignment) boxes.Result {
 	var script strings.Builder
+	if w.r.Cfg.GitHubToken != "" {
+		script.WriteString("export GH_TOKEN=\"$(cat ~/.config/combo/github-token)\"\n")
+	}
 	for k, v := range t.Env {
 		if !validEnvName(k) {
 			return boxes.Result{ID: t.ID, ExitCode: -1, Error: fmt.Sprintf("bad env name %q", k)}
