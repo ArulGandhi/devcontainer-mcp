@@ -113,7 +113,7 @@ func hostSetupCmd(args []string) error {
 	step := func(what string) { fmt.Fprintf(os.Stderr, "==> %s\n", what) }
 	step("packages")
 	if _, err := exec.LookPath("apt-get"); err == nil {
-		if err := sh("DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl unzip sudo python3 zram-tools >/dev/null"); err != nil {
+		if err := sh("DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git curl unzip sudo python3 zram-tools acl >/dev/null"); err != nil {
 			return err
 		}
 	} else {
@@ -209,6 +209,11 @@ command -v colab >/dev/null || pipx install --quiet google-colab-cli`
 	}
 	if err := os.Rename("/etc/sudoers.d/combo.tmp", "/etc/sudoers.d/combo"); err != nil {
 		return err
+	}
+
+	step("no containers for agents")
+	if err := restrictContainers(cfg.Agents); err != nil {
+		fmt.Fprintf(os.Stderr, "    could not keep agents away from podman: %v\n", err)
 	}
 
 	step("state and service")
@@ -318,4 +323,34 @@ func hasDiskSwap() bool {
 		}
 	}
 	return false
+}
+
+// containerTools are the programs agents must not run on the instance: it is too small, and containers
+// belong on boxes. The owner keeps using them (e.g. for their own services).
+var containerTools = []string{"podman", "buildah", "skopeo", "podman-compose", "docker", "crun", "runc", "conmon", "newuidmap", "newgidmap", "slirp4netns", "pasta"}
+
+// restrictContainers denies the combo-agents group execute access to container tools (a file ACL, so
+// nobody else is affected) and removes the agents' subordinate ID ranges, which rootless containers need.
+func restrictContainers(agents []string) error {
+	if _, err := exec.LookPath("setfacl"); err != nil {
+		return errors.New("setfacl is missing (apt install acl)")
+	}
+	for _, t := range containerTools {
+		p, err := exec.LookPath(t)
+		if err != nil {
+			continue
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		}
+		if err := run("setfacl", "-m", "g:combo-agents:---", p); err != nil {
+			return err
+		}
+	}
+	for _, a := range agents {
+		for _, f := range []string{"/etc/subuid", "/etc/subgid"} {
+			_ = sh(fmt.Sprintf("sed -i '/^%s:/d' %s", machine.User(a), f))
+		}
+	}
+	return nil
 }
