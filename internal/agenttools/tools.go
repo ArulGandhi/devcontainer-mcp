@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -31,6 +32,9 @@ const (
 type T struct {
 	agent string
 	w     *workspace.W
+
+	viewMu   sync.Mutex
+	viewJobs map[string]string // preview folder -> box job converting into it
 }
 
 // New returns the tools for one agent.

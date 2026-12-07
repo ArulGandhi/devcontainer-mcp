@@ -25,7 +25,7 @@ const (
 	viewMaxPages   = 8
 	viewMaxImage   = 5 << 20
 	viewMaxOffice  = 64 << 20
-	viewBoxWait    = 100 * time.Second
+	viewBoxWait    = 40 * time.Second
 	viewDefaultDPI = 80
 )
 
@@ -60,7 +60,7 @@ base64 -w0 -- "$f"`
 // convertScript turns Office files into PDFs on a box with LibreOffice.
 const convertScript = `set -e
 if ! command -v soffice >/dev/null; then
-  sudo apt-get update -qq >/dev/null && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+  sudo apt-get -o DPkg::Lock::Timeout=600 update -qq >/dev/null && sudo DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y -qq --no-install-recommends \
     libreoffice-writer libreoffice-calc libreoffice-impress fonts-dejavu fonts-liberation >/dev/null
 fi
 mkdir -p out
@@ -256,11 +256,27 @@ func (t *T) officePDF(ctx context.Context, p string, local bool) (pdf, pending s
 	if !online {
 		return "", "", fmt.Errorf("Office files are converted on one of your boxes, and none is online; export a PDF and view that instead")
 	}
-	job, _, err := s.Submit(t.agent, []boxes.Spec{{Script: convertScript, Label: "view " + path.Base(p), Timeout: 600,
-		Inputs: []string{e.Path}, Outputs: []string{"out/*.pdf"}, OutputDir: dir}})
-	if err != nil {
-		return "", "", err
+	// One conversion per file: a repeated view waits for the job already running instead of starting another.
+	t.viewMu.Lock()
+	job := t.viewJobs[dir]
+	if job != "" {
+		if tasks, err := s.Job(ctx, t.agent, job, 0); err != nil || len(tasks) == 0 || (tasks[0].State != boxes.Queued && tasks[0].State != boxes.Running) {
+			job = ""
+		}
 	}
+	if job == "" {
+		job, _, err = s.Submit(t.agent, []boxes.Spec{{Script: convertScript, Label: "view " + path.Base(p), Timeout: 900,
+			Inputs: []string{e.Path}, Outputs: []string{"out/*.pdf"}, OutputDir: dir}})
+		if err != nil {
+			t.viewMu.Unlock()
+			return "", "", err
+		}
+		if t.viewJobs == nil {
+			t.viewJobs = map[string]string{}
+		}
+		t.viewJobs[dir] = job
+	}
+	t.viewMu.Unlock()
 	tasks, err := s.Job(ctx, t.agent, job, viewBoxWait)
 	if err != nil {
 		return "", "", err

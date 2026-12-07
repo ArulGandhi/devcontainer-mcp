@@ -20,6 +20,10 @@ func serviceCmd(args []string, sub string) error {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return errors.New("systemd is not available")
 	}
+	if _, err := os.Stat("/run/systemd/system"); err != nil {
+		// sd_booted(3): Codespaces and some containers have a systemctl stub that succeeds and does nothing
+		return errors.New("systemd is not running")
+	}
 	if err := exec.Command("systemctl", "--user", "show-environment").Run(); err != nil {
 		return errors.New("no systemd user session")
 	}

@@ -22,6 +22,12 @@ RUN set -eux; \
     rm -rf /tmp/*; \
     bun --version
 
+# Documents: LibreOffice turns Office files into PDFs (combo's view tool), poppler renders and reads PDFs.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui \
+    poppler-utils fonts-dejavu fonts-liberation fonts-noto-core \
+ && rm -rf /var/lib/apt/lists/*
+
 # sudo inside the box: tasks may apt-get install what they need. The container is rootless podman, so its root
 # is the box owner's unprivileged user, not root on the machine.
 RUN useradd --create-home --uid 1000 --shell /bin/bash dev && mkdir -p /home/dev/work && chown dev:dev /home/dev/work \
