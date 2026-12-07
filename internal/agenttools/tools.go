@@ -79,12 +79,13 @@ func New(agent string, w *workspace.W) []mcp.Tool {
 			InputSchema: obj(map[string]any{"path": str("New store path, e.g. report/v2/summary.md"), "content": str("The file's content"),
 				"encoding": str("text (default) or base64"), "note": str("Optional line for the project log")}, "path", "content"),
 			Call: t.putFile},
-		{Name: "import_file", Description: "Save a file you were given in this chat (an attachment, or a file you made) into the store at dest.",
+		{Name: "import_file", Description: "Save a file you were given in this chat (an attachment, or a file you made) into the store at path.",
 			InputSchema: obj(map[string]any{
 				"file": map[string]any{"type": "object", "description": "The file", "properties": map[string]any{
 					"download_url": str("URL to fetch"), "file_id": str("File id"), "mime_type": str("MIME type"), "file_name": str("Name")},
 					"required": []string{"download_url", "file_id"}, "additionalProperties": false},
-				"dest": str("Store path or folder (ending in /) to save it to"), "note": str("Optional line for the project log")}, "file", "dest"),
+				"path": str("Store path or folder (ending in /) to save it to, e.g. report/input.pdf"), "dest": str("Same as path (older name)"),
+				"note": str("Optional line for the project log")}, "file"),
 			Meta: map[string]any{"openai/fileParams": []string{"file"}}, Call: t.importFile},
 		{Name: "delegate", Description: "Hand work to another agent and track it, or handle work handed to you. op:\n" +
 			"  give to title brief [project] [files]   list [all]   show id\n" +
@@ -215,11 +216,13 @@ func (t *T) wait(ctx context.Context, raw json.RawMessage) (mcp.Result, error) {
 	if err != nil {
 		return mcp.Result{}, err
 	}
-	r := asJSON(res)
+	out := map[string]any{"cursor": res.Cursor, "messages": res.Messages, "events": res.Events, "timed_out": res.TimedOut, "watching": res.Waiting}
 	if res.TimedOut {
-		r.Text = fmt.Sprintf("nothing yet (cursor %d). Call wait again with cursor=%d to keep watching.\n", res.Cursor, res.Cursor) + r.Text
+		out["hint"] = fmt.Sprintf("nothing yet; call wait again with cursor=%d to keep watching without missing anything", res.Cursor)
+	} else {
+		out["hint"] = fmt.Sprintf("pass cursor=%d to the next wait", res.Cursor)
 	}
-	return r, nil
+	return asJSON(out), nil
 }
 
 func (t *T) inbox(ctx context.Context, raw json.RawMessage) (mcp.Result, error) {
@@ -341,12 +344,19 @@ func (t *T) importFile(ctx context.Context, raw json.RawMessage) (mcp.Result, er
 			MimeType    string `json:"mime_type"`
 			FileName    string `json:"file_name"`
 		}
-		Dest, Note, Thread string
+		Dest, Path, Note, Thread string
 	}](raw)
 	if err != nil {
 		return mcp.Result{}, err
 	}
-	dest := strings.TrimSpace(a.Dest)
+	dest := a.Path
+	if dest == "" {
+		dest = a.Dest
+	}
+	if dest == "" {
+		return mcp.Result{}, fmt.Errorf("%w: path is required", mcp.ErrInvalidParams)
+	}
+	dest = strings.TrimSpace(dest)
 	if strings.HasSuffix(dest, "/") || !strings.Contains(dest, "/") {
 		name := a.File.FileName
 		if name == "" {

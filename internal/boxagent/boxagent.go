@@ -160,6 +160,9 @@ type Runner struct {
 }
 
 // containerName includes the agent: two agents may both name a box "pi-1" on the same machine.
+// containerSpec changes whenever the podman run options change, so existing boxes are recreated.
+const containerSpec = "2"
+
 func containerName(agent, box string) string { return "combo-box-" + agent + "-" + box }
 
 // Run prepares every box's container and serves tasks until ctx ends.
@@ -212,12 +215,20 @@ func (r *Runner) podmanCmd(ctx context.Context, args ...string) (string, error) 
 
 func (r *Runner) ensureContainer(ctx context.Context, tag string, b boxes.BoxSecret) error {
 	name := containerName(r.Cfg.Agent, b.Name)
-	state, err := r.podmanCmd(ctx, "container", "inspect", "--format", "{{.State.Status}}|{{.Config.Image}}", name)
+	state, err := r.podmanCmd(ctx, "container", "inspect", "--format", `{{.State.Status}}|{{index .Config.Labels "combo.spec"}}|{{.Config.Image}}`, name)
 	state = strings.TrimSpace(state)
-	if err == nil && !strings.HasSuffix(state, "|"+tag) {
-		// Old image: replace the container. The work dir lives in a volume and survives.
-		if _, err := r.podmanCmd(ctx, "rm", "-f", "-t", "0", name); err != nil {
-			return err
+	if err == nil && !strings.HasSuffix(state, "|"+containerSpec+"|"+tag) {
+		// Old image or old run options: replace the container. The work dir lives in a volume and survives.
+		// With --restart=always podman sometimes fails the first removal (conmon exited prematurely): retry.
+		var rmErr error
+		for i := 0; i < 4; i++ {
+			if _, rmErr = r.podmanCmd(ctx, "rm", "-f", "-t", "0", name); rmErr == nil {
+				break
+			}
+			time.Sleep(2 * time.Second)
+		}
+		if rmErr != nil {
+			return rmErr
 		}
 		err = errors.New("replaced")
 	}
@@ -225,7 +236,9 @@ func (r *Runner) ensureContainer(ctx context.Context, tag string, b boxes.BoxSec
 		// restart=always: podman-restart.service brings boxes back after a reboot or after a host script
 		// stopped every container (the Pi's SSD recovery does that).
 		args := []string{"run", "--detach", "--name", name, "--hostname", b.Name, "--init", "--restart=always",
-			"--label", "combo=box", "--security-opt", "no-new-privileges", "--pids-limit", "4096",
+			// No no-new-privileges: tasks may sudo apt-get install inside the box. The container is rootless
+			// podman, so its root is the box owner's unprivileged user, never root on the machine.
+			"--label", "combo=box", "--label", "combo.spec=" + containerSpec, "--pids-limit", "4096",
 			"--volume", name + "-work:/home/dev/work"}
 		if r.Cfg.Memory != "" {
 			args = append(args, "--memory", r.Cfg.Memory)
