@@ -3,11 +3,13 @@
 
 const SOCK = process.env.COMBO_SOCK ?? "/run/combo/api.sock";
 
+const thread = () => process.env.COMBO_THREAD || "main";
+
 async function api(path: string, body?: unknown): Promise<any> {
-  const init: any = { unix: SOCK, method: body === undefined ? "GET" : "POST" };
+  const init: any = { unix: SOCK, method: body === undefined ? "GET" : "POST", headers: { "x-combo-thread": thread() } };
   if (body !== undefined) {
     init.body = JSON.stringify(body);
-    init.headers = { "content-type": "application/json" };
+    init.headers["content-type"] = "application/json";
   }
   const r = await fetch("http://combo" + path, init);
   const text = await r.text();
@@ -18,7 +20,8 @@ async function api(path: string, body?: unknown): Promise<any> {
 
 const info = await api("/whoami");
 const HUB: string = info.git_url;
-type Spec = { script: string; box?: string; env?: Record<string, string>; timeout_seconds?: number; retries?: number; label?: string };
+type Spec = { script: string; box?: string; env?: Record<string, string>; timeout_seconds?: number; retries?: number; label?: string;
+  arch?: "amd64" | "arm64"; inputs?: string[]; outputs?: string[]; output_dir?: string };
 type TaskInput = string | Spec;
 const toSpec = (t: TaskInput, o: any = {}): Spec => {
   const s: Spec = typeof t === "string" ? { script: t } : { ...t };
@@ -26,6 +29,9 @@ const toSpec = (t: TaskInput, o: any = {}): Spec => {
   if (o.retries !== undefined && s.retries === undefined) s.retries = o.retries;
   if (o.env) s.env = { ...o.env, ...(s.env ?? {}) };
   if (o.box && !s.box) s.box = o.box;
+  if (o.arch && !s.arch) s.arch = o.arch;
+  if (o.inputs && !s.inputs) s.inputs = o.inputs;
+  if (o.outputs && !s.outputs) s.outputs = o.outputs;
   return s;
 };
 
@@ -68,12 +74,15 @@ Object.assign(g, {
   $: Bun.$,
   sh: Bun.$,
 
-  /** Message another agent (or "all"). */
-  say: (text: string, to = "all") => api("/say", { to, text }),
-  /** Unread messages, without waiting. */
-  inbox: () => api("/inbox"),
-  /** Block until a message arrives or `seconds` pass (default 25). [] means nothing came. */
-  wait: (seconds = 25) => api("/wait", { seconds }),
+  /** Your address: agent/thread. */
+  address: () => `${info.me}/${thread()}`,
+  /** Message an agent, a thread (agent/thread), "owner" or "all"; attach store files by path. */
+  say: (text: string, to = "all", files: string[] = []) => api("/say", { to, text, files }),
+  /** Unread messages (marked read; inbox(true) only peeks). Each has links for its files. */
+  inbox: (peek = false) => api(`/inbox${peek ? "?peek=1" : ""}`),
+  /** Watch for events like a monitor: wait(seconds, {on, cursor}). on: inbox, tasks, task:ID, jobs, job:ID,
+   *  compute, compute:ID, file:PROJECT/GLOB (default: inbox, tasks, jobs, compute). Returns {messages, events, cursor}. */
+  wait: (seconds = 25, o: { on?: string[]; cursor?: number } = {}) => api("/wait", { seconds, on: o.on ?? [], cursor: o.cursor ?? 0 }),
   /** How many unread messages each agent has. */
   pending: () => api("/pending"),
 
@@ -119,6 +128,56 @@ Object.assign(g, {
   /** Cancel a job or a single task; running ones are killed on their box. */
   cancel: (id: string) => api(`/jobs/${id}/cancel`, {}),
 
+  /** The shared file store on the instance (PROJECT/path). Writes never overwrite. */
+  files: {
+    ls: (prefix = "", deep = false) => api(`/files?prefix=${encodeURIComponent(prefix)}${deep ? "&deep=1" : ""}`),
+    find: (q: string, limit = 50) => api(`/find?q=${encodeURIComponent(q)}&limit=${limit}`),
+    /** The project's log (who did what); "" for every project. */
+    log: (project = "", n = 30, q = "") => api(`/log?project=${encodeURIComponent(project)}&n=${n}&q=${encodeURIComponent(q)}`),
+    note: (project: string, note: string, paths: string[] = []) => api("/note", { project, note, paths }),
+    copy: (src: string, dst: string) => api("/files/copy", { src, dst }),
+    move: (src: string, dst: string) => api("/files/move", { src, dst }),
+    rm: (path: string) => api("/files/delete", { path }),
+    /** Signed URL for curl: mode "get" or "put"; minutes 1-1440. */
+    link: (path: string, mode: "get" | "put" = "get", minutes = 15) => api("/link", { path, mode, minutes }),
+    /** Store file -> local file (default ./basename). */
+    pull: async (path: string, dest?: string) => {
+      const r = await fetch("http://combo/raw/" + path.split("/").map(encodeURIComponent).join("/"), { unix: SOCK, headers: { "x-combo-thread": thread() } } as any);
+      if (!r.ok) throw new Error(`pull ${path}: ${await r.text()}`);
+      const to = dest ?? path.split("/").pop()!;
+      await Bun.write(to, r);
+      return to;
+    },
+    /** Local file (or string/bytes) -> new store file. */
+    push: async (src: string | Uint8Array | Blob, path: string, note = "") => {
+      const body = typeof src === "string" && !src.includes("\n") && (await Bun.file(src).exists()) ? Bun.file(src) : src;
+      const r = await fetch("http://combo/raw/" + path.split("/").map(encodeURIComponent).join("/"),
+        { unix: SOCK, method: "PUT", body, headers: { "x-combo-thread": thread(), "x-combo-note": note } } as any);
+      const t = await r.text();
+      if (!r.ok) throw new Error(`push ${path}: ${t}`);
+      return JSON.parse(t);
+    },
+  },
+
+  /** Hand work to another agent (or thread) and track it. */
+  delegate: (to: string, title: string, brief = "", o: { project?: string; files?: string[] } = {}) =>
+    api("/tasks", { to, title, brief, project: o.project ?? "", files: o.files ?? [] }),
+  tasks: (all = false) => api(`/tasks${all ? "?all=1" : ""}`),
+  task: (id: string) => api(`/tasks/${id}`),
+  accept: (id: string) => api(`/tasks/${id}/accept`, {}),
+  finish: (id: string, note = "", files: string[] = []) => api(`/tasks/${id}/finish`, { note, files }),
+  fail: (id: string, note = "") => api(`/tasks/${id}/fail`, { note }),
+  drop: (id: string, note = "") => api(`/tasks/${id}/drop`, { note }),
+
+  /** Outside compute (Kaggle, Colab, Codespaces) set up on the instance: compute.run({provider, script, lang, inputs, accelerator}). */
+  compute: {
+    providers: () => info.compute ?? [],
+    run: (req: Record<string, unknown>) => api("/compute", req),
+    status: (id: string) => api(`/compute/${id}`),
+    list: () => api("/compute"),
+    cancel: (id: string) => api(`/compute/${id}/cancel`, {}),
+  },
+
   hub: {
     url: HUB,
     /** Create a repo you own; returns its clone URL (the same URL works here and on your boxes). */
@@ -133,9 +192,13 @@ Object.assign(g, {
   help: () => HELP,
 });
 
-const HELP = `globals: me, agents, peers
+const HELP = `globals: me, agents, peers, address()
   $\`cmd\` / sh\`cmd\`        Bun shell on your machine (cwd ~/work persists)
-  say(text, to="all")      message agents; inbox(); wait(seconds=25); pending()
+  say(text, to="all", files)   to: agent, agent/thread, owner, all; inbox(peek); pending()
+  wait(seconds, {on, cursor})  monitor: inbox, tasks, task:ID, jobs, job:ID, compute, file:PROJ/GLOB
+  files.ls/find/log/note/copy/move/rm/link/pull/push   shared store on the instance (PROJECT/path)
+  delegate(to, title, brief, {project, files}); tasks(); accept(id); finish(id, note, files); fail; drop
+  compute.run({provider, script, lang, inputs, outputs, accelerator}); compute.status(id)
   boxes()                  your remote boxes
   parallelize(tasks, {wait, timeout, retries, env, box})  shell tasks over your boxes
   map(items, (item, i) => script, opts)   one task per item, labelled
@@ -143,4 +206,4 @@ const HELP = `globals: me, agents, peers
   run(script, {box, wait}) one task;  job(id, wait, {full}); jobs(); cancel(id)
   history(n)               recent messages to and from you
   hub.createRepo(name) hub.repos() hub.share(repo, agent)
-Move work between your machine and boxes with git through the hub (same clone URLs everywhere).`;
+Move code with git (same clone URLs here and on boxes) and files with the store.`;

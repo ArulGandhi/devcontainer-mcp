@@ -183,14 +183,18 @@ func startTailscale(ctx context.Context, cfg Config) (*Tunnel, error) {
 	if err != nil {
 		return nil, err
 	}
-	if trimmed := strings.TrimSpace(existing); trimmed != "" && trimmed != "{}" {
-		return nil, errors.New("tailscale already serves something on this machine; refusing to overwrite it. " +
-			"Run `tailscale funnel reset` if it is not needed, or expose the connector yourself and pass -public-url")
+	// Share the machine: take the first Funnel port (443, 8443, 10000) that nothing else serves, or the one
+	// already pointing at us from an earlier run. Other entries are never touched.
+	https, err := pickFunnelPort(existing, port(cfg.Addr))
+	if err != nil {
+		return nil, err
 	}
-
 	t := &Tunnel{URL: "https://" + host}
+	if https != "443" {
+		t.URL += ":" + https
+	}
 	t.stop = func() error {
-		_, err := run(context.Background(), cfg.Binary, "funnel", "--https=443", "off")
+		_, err := run(context.Background(), cfg.Binary, "funnel", "--https="+https, "off")
 		return err
 	}
 	notified := false
@@ -200,7 +204,7 @@ func startTailscale(ctx context.Context, cfg Config) (*Tunnel, error) {
 			cfg.Notify(fmt.Sprintf("Funnel is not enabled on your tailnet. Open this link and enable it; waiting up to %s:\n  %s", funnelWait, link))
 		}
 	}
-	if out, err := runWatching(ctx, funnelWait, onLink, cfg.Binary, "funnel", "--bg", "--yes", "--https=443", port(cfg.Addr)); err != nil {
+	if out, err := runWatching(ctx, funnelWait, onLink, cfg.Binary, "funnel", "--bg", "--yes", "--https="+https, port(cfg.Addr)); err != nil {
 		return nil, funnelStartError(out, err)
 	}
 	status, err := run(ctx, cfg.Binary, "funnel", "status")
@@ -298,4 +302,38 @@ func (b *lockedBuffer) String() string {
 		s = s[len(s)-keep:]
 	}
 	return s
+}
+
+// pickFunnelPort reads `tailscale serve status --json` and returns a Funnel port for localPort.
+func pickFunnelPort(statusJSON, localPort string) (string, error) {
+	var st struct {
+		TCP map[string]json.RawMessage
+		Web map[string]struct {
+			Handlers map[string]struct{ Proxy string }
+		}
+	}
+	if t := strings.TrimSpace(statusJSON); t != "" && t != "{}" {
+		if err := json.Unmarshal([]byte(t), &st); err != nil {
+			return "", fmt.Errorf("tailscale serve status: %w", err)
+		}
+	}
+	used := map[string]bool{}
+	for p := range st.TCP {
+		used[p] = true
+	}
+	for hostPort, web := range st.Web {
+		_, p, _ := net.SplitHostPort(hostPort)
+		for _, h := range web.Handlers {
+			if strings.HasSuffix(h.Proxy, ":"+localPort) {
+				return p, nil // ours, from an earlier run
+			}
+		}
+		used[p] = true
+	}
+	for _, p := range []string{"443", "8443", "10000"} {
+		if !used[p] {
+			return p, nil
+		}
+	}
+	return "", errors.New("tailscale already serves ports 443, 8443 and 10000 (the only Funnel ports); free one, or expose combo yourself and pass -public-url")
 }

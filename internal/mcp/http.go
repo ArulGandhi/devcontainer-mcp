@@ -1,6 +1,9 @@
 package mcp
 
 import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -47,7 +50,15 @@ func (s *Server) HTTPHandlerAt(path string) http.Handler {
 			http.Error(w, "read request body", http.StatusBadRequest)
 			return
 		}
-		resp := s.Handle(r.Context(), body)
+		// Sessions are only names: a client that keeps one id per conversation lets tools tell its threads apart.
+		sid := r.Header.Get("Mcp-Session-Id")
+		if sid == "" && bytes.Contains(body, []byte(`"initialize"`)) {
+			sid = newSessionID()
+		}
+		if sid != "" {
+			w.Header().Set("Mcp-Session-Id", sid)
+		}
+		resp := s.Handle(WithSession(r.Context(), sid), body)
 		if resp == nil {
 			w.WriteHeader(http.StatusAccepted)
 			return
@@ -57,4 +68,10 @@ func (s *Server) HTTPHandlerAt(path string) http.Handler {
 			s.log.Error("write response", "error", err)
 		}
 	})
+}
+
+func newSessionID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }

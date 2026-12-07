@@ -79,9 +79,10 @@ func hostSetupCmd(args []string) error {
 	fs := flag.NewFlagSet("host-setup", flag.ContinueOnError)
 	agents := fs.String("agents", "", "agents to add (comma-separated); existing ones are kept (default claude,codex on first run)")
 	admin := fs.String("admin", os.Getenv("SUDO_USER"), "user allowed to run combo approve/status")
-	swapSize := fs.String("swapfile", "1G", `size of /swapfile if there is none ("0" to skip)`)
-	memMax := fs.String("service-memory", "750M", "memory cap for combo and all agents together")
+	swapSize := fs.String("swapfile", "1G", `size of a /swapfile to add when the machine has no disk swap at all ("0" to skip); existing swap is left alone`)
+	memMax := fs.String("service-memory", "400M", "memory cap for combo and all agents together")
 	noStart := fs.Bool("no-start", false, "write everything but do not (re)start the service")
+	tools := fs.Bool("compute-tools", true, "install the kaggle, colab (google-colab-cli) and gh CLIs for `combo compute`")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -125,6 +126,19 @@ func hostSetupCmd(args []string) error {
 		}
 	}
 
+	if *tools {
+		step("compute CLIs: kaggle, colab, gh")
+		script := `set -e
+command -v gh >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gh >/dev/null || true
+command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin INSTALLER_NO_MODIFY_PATH=1 sh >/dev/null
+export UV_TOOL_DIR=/opt/combo/tools UV_TOOL_BIN_DIR=/usr/local/bin UV_PYTHON_INSTALL_DIR=/opt/combo/python
+command -v kaggle >/dev/null || uv tool install --quiet kaggle
+command -v colab >/dev/null || uv tool install --quiet google-colab-cli`
+		if err := sh(script); err != nil {
+			fmt.Fprintf(os.Stderr, "    could not install every compute CLI (%v); combo works without them\n", err)
+		}
+	}
+
 	step("memory: zram, swap, sysctl, journald")
 	if _, err := os.Stat("/etc/default/zramswap"); err == nil {
 		if err := os.WriteFile("/etc/default/zramswap", []byte("# combo host-setup\nALGO=zstd\nPERCENT=100\nPRIORITY=100\n"), 0o644); err != nil {
@@ -132,7 +146,7 @@ func hostSetupCmd(args []string) error {
 		}
 		_ = sh("systemctl enable --now zramswap >/dev/null 2>&1; systemctl restart zramswap")
 	}
-	if *swapSize != "0" {
+	if *swapSize != "0" && !hasDiskSwap() {
 		if _, err := os.Stat("/swapfile"); err != nil {
 			if err := sh(fmt.Sprintf("fallocate -l %s /swapfile && chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon -p 10 /swapfile && (grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw,pri=10 0 0' >> /etc/fstab)", *swapSize)); err != nil {
 				return err
@@ -283,4 +297,18 @@ func cgexecCmd(args []string) error {
 		return err
 	}
 	return syscall.Exec(path, args[2:], os.Environ())
+}
+
+// hasDiskSwap reports whether any swap other than zram is active.
+func hasDiskSwap() bool {
+	raw, err := os.ReadFile("/proc/swaps")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(raw), "\n")[1:] {
+		if f := strings.Fields(line); len(f) > 0 && !strings.HasPrefix(f[0], "/dev/zram") {
+			return true
+		}
+	}
+	return false
 }

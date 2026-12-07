@@ -69,6 +69,8 @@ type Options struct {
 	Logger          *slog.Logger
 	// Description replaces the repl tool's description; empty keeps the default.
 	Description string
+	// Prefix, if set, returns code put before every run (for example, which thread the call is for).
+	Prefix func(ctx context.Context) string
 }
 
 type service struct {
@@ -143,6 +145,9 @@ func (s *service) repl(ctx context.Context, raw json.RawMessage) (string, error)
 		return "", invalid("code is longer than %d bytes", maxCodeBytes)
 	}
 
+	if s.opt.Prefix != nil {
+		args.Code = s.opt.Prefix(ctx) + args.Code
+	}
 	start := time.Now()
 	var res podman.Result
 	if args.TimeoutSeconds != 0 {

@@ -13,6 +13,8 @@ import (
 	"github.com/ArulGandhi/devcontainer-mcp/internal/approval"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/boxes"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/bus"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/tasks"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/workspace"
 )
 
 // The dashboard is the owner's view of the whole instance, for a browser signed in through /approve.
@@ -23,6 +25,7 @@ type dashboard struct {
 	approvals *approval.Approvals
 	sched     *boxes.Scheduler
 	bus       *bus.Bus
+	ws        *workspace.W
 	agents    []string
 	publicURL string
 }
@@ -70,6 +73,8 @@ form{display:inline}button{padding:.25rem .8rem}input[type=text]{width:60%;paddi
 <h2>Jobs</h2>{{if .Jobs}}<table><tr><th>agent</th><th>job</th><th>tasks</th></tr>
 {{range .Jobs}}<tr><td>{{.Agent}}</td><td><code>{{.ID}}</code></td><td>{{.Counts}}</td></tr>{{end}}</table>{{else}}<p class="muted">No jobs in the last hour.</p>{{end}}
 
+<h2>Activity</h2><table>{{range .Activity}}<tr><td class="muted">{{index . "at"}}</td><td>{{index . "who"}}</td><td>{{index . "project"}}</td><td>{{index . "action"}}</td><td class="msg">{{index . "note"}} {{range index . "paths"}}<code>{{.}}</code> {{end}}</td></tr>{{else}}<tr><td class="muted">Nothing stored yet.</td></tr>{{end}}</table>
+<h2>Tasks</h2><table>{{range .Tasks}}<tr><td>{{.ID}}</td><td>{{.From}} → {{.To}}</td><td>{{.State}}</td><td class="msg">{{.Title}}{{if .Note}}: {{.Note}}{{end}}</td></tr>{{else}}<tr><td class="muted">No delegated tasks.</td></tr>{{end}}</table>
 <h2>Messages</h2>
 <form method="post" action="/dashboard/say"><input type="hidden" name="csrf" value="{{.CSRF}}">
 <select name="to"><option value="all">all agents</option>{{range .Agents}}<option>{{.Name}}</option>{{end}}</select>
@@ -119,6 +124,18 @@ func (d *dashboard) page(w http.ResponseWriter, r *http.Request) {
 			jobs = append(jobs, jobRow{Agent: a, ID: id, Counts: strings.Join(parts, ", ")})
 		}
 	}
+	activity, _ := d.ws.Store.ReadLog("", 30, "")
+	slices.Reverse(activity)
+	seen := map[string]bool{}
+	var tasklist []tasks.Task
+	for _, a := range d.agents {
+		for _, t := range d.ws.Tasks.List(a, false) {
+			if !seen[t.ID] {
+				seen[t.ID] = true
+				tasklist = append(tasklist, t)
+			}
+		}
+	}
 	msgs := d.bus.History("", 100)
 	slices.Reverse(msgs)
 	h := w.Header()
@@ -126,7 +143,7 @@ func (d *dashboard) page(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 	_ = dashTmpl.Execute(w, map[string]any{"PublicURL": d.publicURL, "CSRF": csrf, "Pending": d.approvals.Pending(),
-		"Agents": agents, "Boxes": all, "Jobs": jobs, "Messages": msgs})
+		"Agents": agents, "Boxes": all, "Jobs": jobs, "Messages": msgs, "Activity": activity, "Tasks": tasklist})
 }
 
 func (d *dashboard) say(w http.ResponseWriter, r *http.Request) {
@@ -135,7 +152,7 @@ func (d *dashboard) say(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not signed in", http.StatusForbidden)
 		return
 	}
-	if _, err := d.bus.Send("owner", r.PostFormValue("to"), strings.TrimSpace(r.PostFormValue("text"))); err != nil {
+	if _, err := d.bus.Send("owner", r.PostFormValue("to"), strings.TrimSpace(r.PostFormValue("text")), nil, ""); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

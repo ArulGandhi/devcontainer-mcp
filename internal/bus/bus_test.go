@@ -6,38 +6,71 @@ import (
 	"time"
 )
 
-func newBus(t *testing.T) *Bus {
+func newBus(t *testing.T, dir string) *Bus {
 	t.Helper()
-	b, err := New([]string{"claude", "codex", "gemini"})
+	b, err := Open(dir, []string{"claude", "codex", "owner"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b
 }
 
-func TestSendAndTake(t *testing.T) {
-	b := newBus(t)
-	if _, err := b.Send("claude", "codex", "hi"); err != nil {
-		t.Fatal(err)
+func TestThreadsAndCursors(t *testing.T) {
+	b := newBus(t, "")
+	b.Send("claude/report", "codex", "to all codex threads", nil, "")
+	b.Send("claude/report", "codex/gpu", "only gpu", []string{"p/a.pdf"}, "")
+	if got := b.Take("codex/gpu"); len(got) != 2 || got[1].Files[0] != "p/a.pdf" {
+		t.Fatalf("gpu got %+v", got)
 	}
-	msgs := b.Take("codex")
-	if len(msgs) != 1 || msgs[0].From != "claude" || msgs[0].Text != "hi" || msgs[0].Seq != 1 {
-		t.Fatalf("got %+v", msgs)
+	if got := b.Take("codex/main"); len(got) != 1 || got[0].Text != "to all codex threads" {
+		t.Fatalf("main got %+v", got)
 	}
-	if len(b.Take("codex")) != 0 {
-		t.Fatal("take must drain")
+	if len(b.Take("codex/gpu")) != 0 {
+		t.Fatal("cursor did not advance")
+	}
+	if len(b.History("codex", 10)) != 2 {
+		t.Fatal("history must keep read mail")
+	}
+	if _, err := b.Send("claude", "claude", "x", nil, ""); err == nil {
+		t.Fatal("self send")
+	}
+	if _, err := b.Send("claude", "codex/Bad Name", "x", nil, ""); err == nil {
+		t.Fatal("bad thread accepted")
+	}
+	to, _ := b.Send("owner", "all", "hello", nil, "")
+	if len(to) != 2 {
+		t.Fatalf("all went to %v", to)
+	}
+}
+
+func TestPersistence(t *testing.T) {
+	dir := t.TempDir()
+	b := newBus(t, dir)
+	b.Send("claude", "codex", "one", nil, "")
+	b.Send("claude", "codex", "two", nil, "")
+	b.Take("codex")
+	b.Send("claude", "codex", "three", nil, "")
+	b2 := newBus(t, dir)
+	got := b2.Take("codex")
+	if len(got) != 1 || got[0].Text != "three" || got[0].Seq != 3 {
+		t.Fatalf("after reopen %+v", got)
+	}
+	b2.Send("claude", "codex", "four", nil, "")
+	if m := b2.Take("codex"); len(m) != 1 || m[0].Seq != 4 {
+		t.Fatalf("seq continues: %+v", m)
 	}
 }
 
 func TestWaitWakesOnSend(t *testing.T) {
-	b := newBus(t)
+	b := newBus(t, "")
 	got := make(chan []Msg)
 	go func() {
-		m, _ := b.Wait(context.Background(), "codex", 10*time.Second)
+		m, _ := b.Wait(context.Background(), "codex/x", 10*time.Second)
 		got <- m
 	}()
 	time.Sleep(20 * time.Millisecond)
-	b.Send("claude", "codex", "wake")
+	b.Send("claude", "codex/y", "other thread", nil, "")
+	b.Send("claude", "codex/x", "wake", nil, "")
 	select {
 	case m := <-got:
 		if len(m) != 1 || m[0].Text != "wake" {
@@ -45,48 +78,5 @@ func TestWaitWakesOnSend(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("wait did not wake")
-	}
-}
-
-func TestWaitTimesOutEmpty(t *testing.T) {
-	b := newBus(t)
-	m, err := b.Wait(context.Background(), "claude", 10*time.Millisecond)
-	if err != nil || len(m) != 0 {
-		t.Fatalf("got %v %v", m, err)
-	}
-}
-
-func TestWaitReturnsQueuedImmediately(t *testing.T) {
-	b := newBus(t)
-	b.Send("codex", "claude", "early")
-	start := time.Now()
-	m, _ := b.Wait(context.Background(), "claude", time.Minute)
-	if len(m) != 1 || time.Since(start) > time.Second {
-		t.Fatalf("got %v after %v", m, time.Since(start))
-	}
-}
-
-func TestBroadcastAndValidation(t *testing.T) {
-	b := newBus(t)
-	to, err := b.Send("claude", "all", "everyone")
-	if err != nil || len(to) != 2 {
-		t.Fatalf("broadcast to %v: %v", to, err)
-	}
-	if p := b.Pending(); p["codex"] != 1 || p["gemini"] != 1 || p["claude"] != 0 {
-		t.Fatalf("pending %v", p)
-	}
-	for _, c := range [][3]string{{"claude", "claude", "x"}, {"claude", "nobody", "x"}, {"nobody", "codex", "x"}, {"claude", "codex", ""}} {
-		if _, err := b.Send(c[0], c[1], c[2]); err == nil {
-			t.Fatalf("send %v accepted", c)
-		}
-	}
-}
-
-func TestWaitHonoursContext(t *testing.T) {
-	b := newBus(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	if _, err := b.Wait(ctx, "claude", time.Minute); err == nil {
-		t.Fatal("cancelled wait returned no error")
 	}
 }

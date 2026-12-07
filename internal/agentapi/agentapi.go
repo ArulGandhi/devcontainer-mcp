@@ -20,6 +20,7 @@ import (
 	"github.com/ArulGandhi/devcontainer-mcp/internal/boxes"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/bus"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/githost"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/workspace"
 )
 
 const (
@@ -28,80 +29,94 @@ const (
 	maxBody    = bus.MaxText + 4<<10
 )
 
-// Info is what an agent learns about itself and its peers.
-type Info struct {
-	Me      string   `json:"me"`
-	Agents  []string `json:"agents"`
-	GitURL  string   `json:"git_url,omitempty"`  // clone URL prefix: GitURL/OWNER/REPO.git
-	JoinCmd string   `json:"join_cmd,omitempty"` // how the owner adds a box for this agent
-}
-
 type Config struct {
 	Agent string
-	Bus   *bus.Bus
-	Sched *boxes.Scheduler // nil disables the box endpoints
-	Git   *githost.Host    // nil disables the repo endpoints
+	W     *workspace.W
 	// Group, when set, owns the socket directory (mode 0750), so only that group's user gets in.
 	Group  string
-	Info   Info
 	Logger *slog.Logger
+}
+
+// caller is the agent plus the thread its repl code speaks for (X-Combo-Thread, set by the prelude).
+func caller(cfg Config, r *http.Request) workspace.Caller {
+	t := r.Header.Get("X-Combo-Thread")
+	if t == "" || !bus.ValidThread(t) {
+		t = "main"
+	}
+	return workspace.Caller{Agent: cfg.Agent, Thread: t}
+}
+
+func fail(w http.ResponseWriter, err error) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+}
+
+func reply(w http.ResponseWriter, v any, err error) {
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, v)
 }
 
 // Handler is the API. It is exported for tests; Listen serves it on the socket.
 func Handler(cfg Config) http.Handler {
-	me := cfg.Agent
+	ws := cfg.W
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /whoami", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, cfg.Info)
+		info := ws.Whoami(caller(cfg, r))
+		writeJSON(w, http.StatusOK, info)
 	})
 	mux.HandleFunc("POST /say", func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ To, Text string }
-		if !readJSON(w, r, &req) {
-			return
+		var req struct {
+			To, Text string
+			Files    []string
 		}
-		if req.To == "" {
-			req.To = "all"
+		if readJSON(w, r, &req) {
+			out, err := ws.Say(caller(cfg, r), req.To, req.Text, req.Files)
+			reply(w, out, err)
 		}
-		to, err := cfg.Bus.Send(me, req.To, req.Text)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		cfg.Logger.Info("say", "from", me, "to", to, "bytes", len(req.Text))
-		writeJSON(w, http.StatusOK, map[string]any{"delivered_to": to})
 	})
 	mux.HandleFunc("GET /inbox", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, nonNil(cfg.Bus.Take(me)))
+		writeJSON(w, http.StatusOK, ws.Inbox(caller(cfg, r), r.URL.Query().Get("peek") != ""))
 	})
 	mux.HandleFunc("POST /wait", func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Seconds float64 }
+		var req struct {
+			On      []string
+			Cursor  int64
+			Seconds float64
+		}
 		if !readJSON(w, r, &req) {
 			return
 		}
 		d := time.Duration(req.Seconds * float64(time.Second))
 		if d <= 0 || d > MaxWait {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("seconds must be in (0, %d]", int(MaxWait.Seconds()))})
+			fail(w, fmt.Errorf("seconds must be in (0, %d]", int(MaxWait.Seconds())))
 			return
 		}
-		msgs, err := cfg.Bus.Wait(r.Context(), me, d)
-		if err != nil {
-			return // client went away
+		res, err := ws.Wait(r.Context(), caller(cfg, r), req.On, req.Cursor, d)
+		if r.Context().Err() != nil {
+			return
 		}
-		writeJSON(w, http.StatusOK, nonNil(msgs))
+		reply(w, res, err)
 	})
 	mux.HandleFunc("GET /history", func(w http.ResponseWriter, r *http.Request) {
 		n := 50
 		fmt.Sscan(r.URL.Query().Get("n"), &n)
-		writeJSON(w, http.StatusOK, nonNil(cfg.Bus.History(me, min(max(n, 1), 500))))
+		writeJSON(w, http.StatusOK, ws.History(caller(cfg, r), n))
 	})
 	mux.HandleFunc("GET /pending", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, cfg.Bus.Pending())
+		writeJSON(w, http.StatusOK, ws.Bus.Pending())
 	})
-	if cfg.Sched != nil {
-		registerBoxes(mux, me, cfg.Sched)
+	registerFiles(mux, cfg)
+	registerTasks(mux, cfg)
+	if ws.Sched != nil {
+		registerBoxes(mux, cfg.Agent, ws.Sched)
 	}
-	if cfg.Git != nil {
-		registerGit(mux, me, cfg.Git)
+	if ws.Git != nil {
+		registerGit(mux, cfg.Agent, ws.Git)
+	}
+	if ws.Compute != nil {
+		registerCompute(mux, cfg)
 	}
 	return mux
 }
@@ -148,13 +163,6 @@ func Listen(ctx context.Context, dir string, cfg Config) error {
 		}
 	}()
 	return nil
-}
-
-func nonNil(m []bus.Msg) []bus.Msg {
-	if m == nil {
-		return []bus.Msg{}
-	}
-	return m
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {

@@ -1,15 +1,12 @@
 #!/bin/sh
 # combo installer: curl -fsSL https://raw.githubusercontent.com/ArulGandhi/devcontainer-mcp/combo/install.sh | sh
-# Installs the combo binary to ~/.local/bin and starts `combo up`. Set COMBO_NO_START=1 to only install.
+# Installs the combo binary. On a Linux server with systemd and sudo it then runs `sudo combo host-setup`:
+# a system service, one unix user per agent, and memory tuning for small VMs. Elsewhere (or with COMBO_MODE=user)
+# it starts `combo up` in this terminal. Set COMBO_NO_START=1 to only install.
 set -eu
 REPO=ArulGandhi/devcontainer-mcp
 say() { printf 'combo: %s\n' "$*" >&2; }
 
-if ! command -v podman >/dev/null 2>&1; then
-  say "podman is required. Install it first:"
-  say "  Debian/Ubuntu: sudo apt install podman uidmap   Fedora: sudo dnf install podman   Arch: sudo pacman -S podman"
-  exit 1
-fi
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$(uname -m)" in
   x86_64|amd64) arch=amd64 ;;
@@ -38,5 +35,11 @@ fi
 say "installed $("$bin/combo" version) to $bin/combo"
 case ":$PATH:" in *":$bin:"*) ;; *) say "add $bin to your PATH: export PATH=\"$bin:\$PATH\"" ;; esac
 [ "${COMBO_NO_START:-}" = 1 ] && exit 0
+if [ "$os" = linux ] && [ "${COMBO_MODE:-}" != user ] && command -v systemctl >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  say "setting this server up as a combo host (asks for your sudo password)"
+  if [ -r /dev/tty ]; then sudo "$bin/combo" host-setup </dev/tty; else sudo "$bin/combo" host-setup; fi
+  say "connect info: sudo journalctl -u combo -n 40   (after logging in again: combo status, combo approve)"
+  exit 0
+fi
 say "starting: combo up   (background instead: combo service install)"
 if [ -r /dev/tty ]; then exec "$bin/combo" up </dev/tty; else exec "$bin/combo" up; fi

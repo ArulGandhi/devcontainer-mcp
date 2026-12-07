@@ -108,16 +108,29 @@ func TestTailscaleRefusesWhenLoggedOut(t *testing.T) {
 	}
 }
 
-func TestTailscaleRefusesToOverwriteExistingServeConfig(t *testing.T) {
+func TestTailscaleSharesTheMachine(t *testing.T) {
 	bin, log := installFake(t, fakeTailscale)
 	t.Setenv("FAKE_STATUS", `{"BackendState":"Running","Self":{"DNSName":"box.tail1234.ts.net."}}`)
-	t.Setenv("FAKE_SERVE", `{"TCP":{"443":{"HTTPS":true}}}`)
-	_, err := Start(context.Background(), tsConfig(bin))
-	if err == nil || !strings.Contains(err.Error(), "refusing to overwrite") {
-		t.Fatalf("err = %v", err)
+	// 443 and 8443 belong to other services: combo takes 10000 and leaves them alone.
+	t.Setenv("FAKE_SERVE", `{"TCP":{"443":{"HTTPS":true},"8443":{"HTTPS":true}},"Web":{"box.tail1234.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3001"}}}}}`)
+	_, _ = Start(context.Background(), tsConfig(bin))
+	c := calls(t, log)
+	if !strings.Contains(c, "funnel --bg --yes --https=10000") || strings.Contains(c, "reset") || strings.Contains(c, "--https=443") {
+		t.Fatalf("calls: %s", c)
 	}
-	if strings.Contains(calls(t, log), "funnel") {
-		t.Fatal("funnel was started over an existing config")
+}
+
+func TestPickFunnelPort(t *testing.T) {
+	for _, tc := range []struct{ status, want string }{
+		{"", "443"},
+		{`{"TCP":{"443":{}}}`, "8443"},
+		{`{"TCP":{"443":{},"8443":{}},"Web":{"h:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:7777"}}}}}`, "8443"},
+		{`{"TCP":{"443":{},"8443":{},"10000":{}}}`, ""},
+	} {
+		got, _ := pickFunnelPort(tc.status, "7777")
+		if got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.status, got, tc.want)
+		}
 	}
 }
 

@@ -36,6 +36,10 @@ func Ensure(ctx context.Context, s Spec) error {
 	if err := os.WriteFile(PreludePath(s.SocketDir), prelude, 0o644); err != nil {
 		return err
 	}
+	// The service runs with umask 027 and the agent is another user: make the prelude readable explicitly.
+	if err := os.Chmod(PreludePath(s.SocketDir), 0o644); err != nil {
+		return err
+	}
 	sock := filepath.Join(s.SocketDir, "api.sock")
 	helper := fmt.Sprintf(`!f() { [ "$1" = get ] && curl -fsS --unix-socket %s http://combo/git-credential; }; f`, sock)
 	setup := fmt.Sprintf(`set -e

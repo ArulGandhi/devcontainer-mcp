@@ -32,6 +32,19 @@ type JoinRequest struct {
 	Slots    int      `json:"slots"`
 	CPUs     int      `json:"cpus"`
 	MemoryMB int      `json:"memory_mb"`
+	Arch     string   `json:"arch,omitempty"`
+	OS       string   `json:"os,omitempty"`
+	// Ticket, from IssueTicket, pre-approves the join: for boxes the instance starts itself.
+	Ticket string `json:"ticket,omitempty"`
+}
+
+// TicketKind is the credential kind of single-use join tickets.
+const TicketKind = "box-ticket"
+
+// IssueTicket makes a single-use ticket that lets one join for agent skip the approval, valid for ttl.
+func (a *API) IssueTicket(agent string, ttl time.Duration) (string, error) {
+	now := time.Now()
+	return a.Store.IssueCredential(oauth.Credential{Kind: TicketKind, Subject: newID("k"), Agent: agent, CreatedAt: now, ExpiresAt: now.Add(ttl)})
 }
 
 // Joined is the device flow's final answer: one secret per box.
@@ -52,6 +65,8 @@ type PollRequest struct {
 	Slots    int      `json:"slots"`
 	CPUs     int      `json:"cpus"`
 	MemoryMB int      `json:"memory_mb"`
+	Arch     string   `json:"arch,omitempty"`
+	OS       string   `json:"os,omitempty"`
 }
 
 type PollResponse struct {
@@ -114,6 +129,19 @@ func (a *API) deviceCode(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	a.joining[ap.ID] = req
 	a.mu.Unlock()
+	if req.Ticket != "" {
+		c, ok := a.Store.LookupCredential(TicketKind, req.Ticket, time.Now())
+		if !ok || c.Agent != req.Agent {
+			fail(w, http.StatusBadRequest, "invalid_grant", "the join ticket is invalid, used or expired")
+			return
+		}
+		_, _ = a.Store.RevokeCredentials(TicketKind, c.Subject)
+		if _, err := a.Approvals.Decide(ap.Code, true, ""); err != nil {
+			fail(w, http.StatusInternalServerError, "server_error", err.Error())
+			return
+		}
+		a.Logger.Info("box join pre-approved by ticket", "agent", req.Agent, "boxes", req.Boxes)
+	}
 	a.Logger.Info("box join waiting for approval", "code", ap.Code, "agent", req.Agent, "boxes", req.Boxes, "host", host)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_code":      ap.ID,
@@ -175,7 +203,7 @@ func (a *API) deviceToken(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusInternalServerError, "server_error", "")
 			return
 		}
-		a.Sched.Register(Box{Name: name, Agent: agent, Host: join.Host, Slots: join.Slots, CPUs: join.CPUs, MemoryMB: join.MemoryMB})
+		a.Sched.Register(Box{Name: name, Agent: agent, Host: join.Host, Slots: join.Slots, CPUs: join.CPUs, MemoryMB: join.MemoryMB, Arch: join.Arch, OS: join.OS})
 		out.Boxes = append(out.Boxes, BoxSecret{Name: name, Token: secret})
 	}
 	a.Logger.Info("boxes joined", "agent", agent, "boxes", join.Boxes, "host", join.Host)
@@ -212,7 +240,7 @@ func (a *API) poll(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 64<<10, &req) {
 		return
 	}
-	a.Sched.Register(Box{Name: name, Agent: agent, Host: req.Host, Slots: req.Slots, CPUs: req.CPUs, MemoryMB: req.MemoryMB})
+	a.Sched.Register(Box{Name: name, Agent: agent, Host: req.Host, Slots: req.Slots, CPUs: req.CPUs, MemoryMB: req.MemoryMB, Arch: req.Arch, OS: req.OS})
 	tasks, kill, err := a.Sched.Poll(r.Context(), agent, name, req.Running, pollWait)
 	if err != nil {
 		if r.Context().Err() == nil {

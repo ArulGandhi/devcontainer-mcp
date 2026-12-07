@@ -212,7 +212,9 @@ func (r *Runner) ensureContainer(ctx context.Context, tag string, b boxes.BoxSec
 		err = errors.New("replaced")
 	}
 	if err != nil {
-		args := []string{"run", "--detach", "--name", name, "--hostname", b.Name, "--init", "--restart=unless-stopped",
+		// restart=always: podman-restart.service brings boxes back after a reboot or after a host script
+		// stopped every container (the Pi's SSD recovery does that).
+		args := []string{"run", "--detach", "--name", name, "--hostname", b.Name, "--init", "--restart=always",
 			"--label", "combo=box", "--security-opt", "no-new-privileges", "--pids-limit", "4096",
 			"--volume", name + "-work:/home/dev/work"}
 		if r.Cfg.Memory != "" {
@@ -283,7 +285,7 @@ func (w *worker) loop(ctx context.Context) error {
 			boxes.PollResponse
 			oauthErr
 		}
-		status, err := post(ctx, base+"/box/poll", w.box.Token, boxes.PollRequest{Running: ids, Host: w.host, Slots: w.r.Cfg.Slots, CPUs: runtime.NumCPU(), MemoryMB: memoryMB()}, &resp)
+		status, err := post(ctx, base+"/box/poll", w.box.Token, boxes.PollRequest{Running: ids, Host: w.host, Slots: w.r.Cfg.Slots, CPUs: runtime.NumCPU(), MemoryMB: memoryMB(), Arch: runtime.GOARCH, OS: runtime.GOOS}, &resp)
 		if status == http.StatusUnauthorized {
 			return fmt.Errorf("box %s was removed from %s; run `combo box join` again", w.box.Name, base)
 		}
@@ -350,6 +352,13 @@ func (w *worker) run(ctx context.Context, t boxes.Assignment) boxes.Result {
 	script.WriteString("cd \"$HOME/work\"\n")
 	script.WriteString(t.Script)
 	res, err := w.exec.Exec(ctx, nil, "bash", "-c", script.String())
+	if err != nil && strings.Contains(err.Error(), "not running") && ctx.Err() == nil {
+		// Something on the host stopped the box's container: start it again and retry once.
+		w.r.Log.Warn("box container was stopped; starting it", "box", w.box.Name)
+		if _, serr := w.r.podmanCmd(ctx, "start", containerName(w.box.Name)); serr == nil {
+			res, err = w.exec.Exec(ctx, nil, "bash", "-c", script.String())
+		}
+	}
 	out := boxes.Result{ID: t.ID, ExitCode: res.ExitCode, Stdout: res.Stdout, Stderr: res.Stderr}
 	if err != nil {
 		out.ExitCode = -1

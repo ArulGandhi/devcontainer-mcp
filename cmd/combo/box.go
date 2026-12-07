@@ -46,6 +46,7 @@ func boxJoin(ctx context.Context, args []string) error {
 	name := fs.String("name", "", "box name prefix (default: host name)")
 	memory := fs.String("memory", "", "memory limit per box, e.g. 4g (default: none)")
 	cpus := fs.String("cpus", "", "CPU limit per box, e.g. 2 (default: none)")
+	ticket := fs.String("ticket", os.Getenv("COMBO_JOIN_TICKET"), "pre-approved join ticket from the instance (for boxes it starts itself)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -86,7 +87,7 @@ func boxJoin(ctx context.Context, args []string) error {
 	if perBox == 0 {
 		perBox = max(runtime.NumCPU()/(*count+len(cfg.Boxes)), 1)
 	}
-	joined, err := boxagent.Join(ctx, instance, boxes.JoinRequest{Agent: *agent, Boxes: names, Host: host, Slots: perBox, CPUs: runtime.NumCPU()},
+	joined, err := boxagent.Join(ctx, instance, boxes.JoinRequest{Agent: *agent, Boxes: names, Host: host, Slots: perBox, CPUs: runtime.NumCPU(), Arch: runtime.GOARCH, OS: runtime.GOOS, Ticket: *ticket},
 		func(code, url string) {
 			fmt.Fprintf(os.Stderr, "\n  Approve this machine on the instance. Code:\n\n      %s\n\n  Type it in the terminal running `combo up`, run `combo approve %s` there,\n  or open %s in a signed-in browser. Waiting...\n\n", code, code, url)
 		})

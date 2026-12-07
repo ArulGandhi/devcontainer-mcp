@@ -5,12 +5,15 @@
 package boxes
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"slices"
 	"sort"
 	"sync"
@@ -44,6 +47,12 @@ type Spec struct {
 	Timeout float64           `json:"timeout_seconds,omitempty"`
 	Retries int               `json:"retries,omitempty"` // extra attempts when the box is lost
 	Label   string            `json:"label,omitempty"`
+	Arch    string            `json:"arch,omitempty"` // amd64 or arm64; empty: any
+	// Inputs are store paths downloaded into ~/work/in/ before the script runs.
+	Inputs []string `json:"inputs,omitempty"`
+	// Outputs are globs (relative to ~/work) uploaded after the script, to OutputDir in the store.
+	Outputs   []string `json:"outputs,omitempty"`
+	OutputDir string   `json:"output_dir,omitempty"` // store folder; default <project of first input or "runs">/runs/<task>
 }
 
 // Task is a spec plus its life so far.
@@ -55,6 +64,10 @@ type Task struct {
 	Script   string            `json:"-"`
 	Env      map[string]string `json:"-"`
 	Pin      string            `json:"pinned_box,omitempty"`
+	Arch     string            `json:"arch,omitempty"`
+	Inputs   []string          `json:"inputs,omitempty"`
+	Outputs  []string          `json:"outputs,omitempty"`
+	OutDir   string            `json:"output_dir,omitempty"`
 	Timeout  time.Duration     `json:"-"`
 	Retries  int               `json:"-"`
 	State    TaskState         `json:"state"`
@@ -79,6 +92,8 @@ type Box struct {
 	Slots    int       `json:"slots"`
 	CPUs     int       `json:"cpus,omitempty"`
 	MemoryMB int       `json:"memory_mb,omitempty"`
+	Arch     string    `json:"arch,omitempty"`
+	OS       string    `json:"os,omitempty"`
 	LastSeen time.Time `json:"last_seen,omitzero"`
 	Online   bool      `json:"online"`
 	Running  []string  `json:"running"`
@@ -105,6 +120,14 @@ type Scheduler struct {
 	change chan struct{}
 	log    *slog.Logger
 	Now    func() time.Time
+	file   *os.File // jobs.jsonl: one line per task change
+
+	// Wrap, if set, turns a task with inputs or outputs into the script a box runs (adding signed
+	// download and upload links). It is called when the task is assigned.
+	Wrap func(t Task) (string, error)
+	// OnFinish, if set, is called (under the scheduler's lock; it must not call back) when a task ends,
+	// with jobDone true when it was the job's last.
+	OnFinish func(t Task, jobDone bool)
 }
 
 func NewScheduler(log *slog.Logger) *Scheduler {
@@ -126,6 +149,9 @@ func (s *Scheduler) Register(b Box) {
 	k := key(b.Agent, b.Name)
 	if old, ok := s.boxes[k]; ok {
 		old.Host, old.Slots, old.CPUs, old.MemoryMB = b.Host, max(b.Slots, 1), b.CPUs, b.MemoryMB
+		if b.Arch != "" {
+			old.Arch, old.OS = b.Arch, b.OS
+		}
 		return
 	}
 	b.Slots = max(b.Slots, 1)
@@ -185,6 +211,10 @@ func (s *Scheduler) Submit(agent string, specs []Spec) (string, []string, error)
 			return "", nil, fmt.Errorf("task %d: timeout_seconds must be at most %d", i, int(MaxTimeout.Seconds()))
 		case sp.Retries < 0 || sp.Retries > 10:
 			return "", nil, fmt.Errorf("task %d: retries must be 0 to 10", i)
+		case sp.Arch != "" && sp.Arch != "amd64" && sp.Arch != "arm64":
+			return "", nil, fmt.Errorf("task %d: arch must be amd64 or arm64", i)
+		case len(sp.Inputs) > 100 || len(sp.Outputs) > 20:
+			return "", nil, fmt.Errorf("task %d: at most 100 inputs and 20 output globs", i)
 		case sp.Box != "":
 			if _, ok := s.boxes[key(agent, sp.Box)]; !ok {
 				return "", nil, fmt.Errorf("task %d: you have no box named %q", i, sp.Box)
@@ -200,8 +230,10 @@ func (s *Scheduler) Submit(agent string, specs []Spec) (string, []string, error)
 			timeout = time.Duration(sp.Timeout * float64(time.Second))
 		}
 		t := &Task{ID: newID("t"), Job: job, Agent: agent, Label: sp.Label, Script: sp.Script, Env: sp.Env, Pin: sp.Box,
+			Arch: sp.Arch, Inputs: sp.Inputs, Outputs: sp.Outputs, OutDir: sp.OutputDir,
 			Timeout: timeout, Retries: sp.Retries, State: Queued, Queued: now}
 		s.tasks[t.ID] = t
+		s.saveLocked(t)
 		s.order = append(s.order, t.ID)
 		ids[i] = t.ID
 	}
@@ -272,6 +304,7 @@ func (s *Scheduler) Cancel(agent, id string) int {
 	for _, t := range s.tasks {
 		if t.Agent == agent && (t.Job == id || t.ID == id) && !t.final() {
 			t.State, t.Error, t.Finished = Cancelled, "cancelled", now
+			s.finishedLocked(t)
 			n++
 		}
 	}
@@ -345,13 +378,23 @@ func (s *Scheduler) assignLocked(b *boxState) []Assignment {
 			break
 		}
 		t := s.tasks[id]
-		if t.State != Queued || t.Agent != b.Agent || t.Pin != "" && t.Pin != b.Name {
+		if t.State != Queued || t.Agent != b.Agent || t.Pin != "" && t.Pin != b.Name || t.Arch != "" && b.Arch != "" && t.Arch != b.Arch {
 			continue
+		}
+		script := t.Script
+		if s.Wrap != nil && (len(t.Inputs) > 0 || len(t.Outputs) > 0) {
+			var err error
+			if script, err = s.Wrap(*t); err != nil {
+				t.State, t.Error, t.Finished = Failed, "prepare files: "+err.Error(), now
+				s.finishedLocked(t)
+				continue
+			}
 		}
 		t.State, t.Box, t.Started = Running, b.Name, now
 		t.Attempts++
+		s.saveLocked(t)
 		b.Running = append(b.Running, t.ID)
-		out = append(out, Assignment{ID: t.ID, Script: t.Script, Env: t.Env, Timeout: t.Timeout.Seconds()})
+		out = append(out, Assignment{ID: t.ID, Script: script, Env: t.Env, Timeout: t.Timeout.Seconds()})
 	}
 	if len(out) > 0 {
 		s.broadcastLocked()
@@ -362,10 +405,28 @@ func (s *Scheduler) assignLocked(b *boxState) []Assignment {
 func (s *Scheduler) requeueLocked(t *Task, why string) {
 	if t.Attempts > t.Retries {
 		t.State, t.Error, t.Finished = Failed, why, s.Now()
+		s.finishedLocked(t)
 	} else {
 		t.State, t.Box, t.Error = Queued, "", why
+		s.saveLocked(t)
 	}
 	s.broadcastLocked()
+}
+
+// finishedLocked saves a task that just ended and tells OnFinish, noting whether its job is complete.
+func (s *Scheduler) finishedLocked(t *Task) {
+	s.saveLocked(t)
+	if s.OnFinish == nil {
+		return
+	}
+	jobDone := true
+	for _, id := range s.order {
+		if o := s.tasks[id]; o.Job == t.Job && !o.final() {
+			jobDone = false
+			break
+		}
+	}
+	s.OnFinish(*t, jobDone)
 }
 
 func (s *Scheduler) loseLocked(b *boxState, why string) {
@@ -433,6 +494,7 @@ func (s *Scheduler) Complete(agent, name string, r Result) error {
 	if r.Error != "" {
 		t.State = Failed
 	}
+	s.finishedLocked(t)
 	s.log.Info("task finished", "agent", agent, "box", name, "task", t.ID, "state", t.State, "exit_code", r.ExitCode)
 	s.broadcastLocked()
 	return nil
@@ -451,11 +513,99 @@ func (s *Scheduler) pruneLocked() {
 	kept := s.order[:0]
 	for _, id := range s.order {
 		t := s.tasks[id]
-		if t.final() && now.Sub(t.Finished) > time.Hour {
+		if t.final() && now.Sub(t.Finished) > 24*time.Hour {
 			delete(s.tasks, id)
 			continue
 		}
 		kept = append(kept, id)
 	}
 	s.order = kept
+}
+
+// record is a task as saved in jobs.jsonl, with the fields the API hides.
+type record struct {
+	Task
+	Agent   string            `json:"agent"`
+	Script  string            `json:"script"`
+	Env     map[string]string `json:"env,omitempty"`
+	Timeout time.Duration     `json:"timeout"`
+	Retries int               `json:"retries"`
+}
+
+func (s *Scheduler) saveLocked(t *Task) {
+	if s.file == nil {
+		return
+	}
+	line, _ := json.Marshal(record{Task: *t, Agent: t.Agent, Script: t.Script, Env: t.Env, Timeout: t.Timeout, Retries: t.Retries})
+	if _, err := s.file.Write(append(line, '\n')); err != nil {
+		s.log.Error("save task", "task", t.ID, "error", err)
+	}
+}
+
+// Persist loads path (jobs.jsonl), keeps the last state of each task, rewrites it compactly and appends
+// every later change. Call it once, after boxes are registered and before anything is submitted. Tasks
+// that were running stay assigned to their box; if the box does not check in within OfflineAfter, they
+// are queued again under their retry rules.
+func (s *Scheduler) Persist(path string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	latest := map[string]*Task{}
+	var order []string
+	if f, err := os.Open(path); err == nil {
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 4*MaxOutput)
+		for sc.Scan() {
+			var r record
+			if json.Unmarshal(sc.Bytes(), &r) != nil || r.ID == "" {
+				continue
+			}
+			t := r.Task
+			t.Agent, t.Script, t.Env, t.Timeout, t.Retries = r.Agent, r.Script, r.Env, r.Timeout, r.Retries
+			if _, seen := latest[t.ID]; !seen {
+				order = append(order, t.ID)
+			}
+			latest[t.ID] = &t
+		}
+		f.Close()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	now := s.Now()
+	for _, id := range order {
+		t := latest[id]
+		if t.final() && now.Sub(t.Finished) > 24*time.Hour {
+			continue
+		}
+		s.tasks[id] = t
+		s.order = append(s.order, id)
+		if t.State == Running {
+			b, ok := s.boxes[key(t.Agent, t.Box)]
+			if !ok {
+				t.State, t.Box = Queued, ""
+				continue
+			}
+			b.Running = append(b.Running, t.ID)
+			b.Online, b.LastSeen = true, now // a grace period to check in
+		}
+	}
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	s.file = f
+	for _, id := range s.order {
+		s.saveLocked(s.tasks[id])
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	s.file, err = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if len(s.order) > 0 {
+		s.log.Info("tasks restored", "count", len(s.order))
+	}
+	return err
 }

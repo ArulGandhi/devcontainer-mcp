@@ -35,6 +35,7 @@ Instance (the machine the agents connect to):
   combo say AGENT|all MSG   message agents (they see it with wait()/inbox(); their replies to "owner" print in combo up)
   sudo combo host-setup     make this server a combo host: a system service, one unix user per agent,
                             zram/swap tuning for small VMs (-agents NAME adds an agent)
+  sudo combo compute setup kaggle|colab|codespaces ...   give agents outside compute (keys stay on the instance)
   combo service install     run "combo up" in the background at boot (systemd user service; no sudo)
 
 Box (any other machine with podman):
@@ -76,6 +77,8 @@ func main() {
 		err = hostSetupCmd(args)
 	case "cgexec":
 		err = cgexecCmd(args)
+	case "compute":
+		err = computeCmd(args)
 	case "box":
 		err = boxCmd(ctx, args)
 	case "version", "-version", "--version":

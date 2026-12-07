@@ -121,7 +121,7 @@ func serveAdmin(ctx context.Context, d adminDeps) error {
 	mux.HandleFunc("POST /say", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ To, Text string }
 		json.NewDecoder(r.Body).Decode(&req)
-		to, err := d.bus.Send("owner", req.To, req.Text)
+		to, err := d.bus.Send("owner", req.To, req.Text, nil, "")
 		if err != nil {
 			writeJSONResp(w, 400, map[string]string{"error": err.Error()})
 			return

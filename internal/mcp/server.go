@@ -66,8 +66,8 @@ func NewServer(tools []Tool, log *slog.Logger, maxConcurrent int) (*Server, erro
 	}
 	byName := make(map[string]Tool, len(tools))
 	for _, t := range tools {
-		if t.Name == "" || t.Run == nil {
-			return nil, errors.New("tool needs a name and a Run function")
+		if t.Name == "" || (t.Run == nil && t.Call == nil) {
+			return nil, errors.New("tool needs a name and a Run or Call function")
 		}
 		if _, dup := byName[t.Name]; dup {
 			return nil, fmt.Errorf("duplicate tool %q", t.Name)
@@ -142,11 +142,18 @@ func (s *Server) initialize(id, params json.RawMessage) *response {
 func (s *Server) toolDefs() []map[string]any {
 	defs := make([]map[string]any, 0, len(s.tools))
 	for _, t := range s.tools {
-		defs = append(defs, map[string]any{
+		d := map[string]any{
 			"name":        t.Name,
 			"description": t.Description,
 			"inputSchema": t.InputSchema,
-		})
+		}
+		if len(t.Meta) > 0 {
+			d["_meta"] = t.Meta
+		}
+		if len(t.Annotations) > 0 {
+			d["annotations"] = t.Annotations
+		}
+		defs = append(defs, d)
 	}
 	return defs
 }
@@ -172,16 +179,22 @@ func (s *Server) callTool(ctx context.Context, id, params json.RawMessage) *resp
 		return toolResult(id, "server busy: too many tool calls are running, retry shortly", true)
 	}
 	start := time.Now()
-	text, err := tool.Run(ctx, p.Arguments)
+	var res Result
+	var err error
+	if tool.Call != nil {
+		res, err = tool.Call(ctx, p.Arguments)
+	} else {
+		res.Text, err = tool.Run(ctx, p.Arguments)
+	}
 	if errors.Is(err, ErrInvalidParams) {
 		return rpcError(id, codeInvalidParams, err.Error())
 	}
 	isErr := err != nil
 	if isErr {
-		text = err.Error()
+		res = Result{Text: err.Error()}
 	}
 	s.log.Info("tool call", "tool", p.Name, "duration_ms", time.Since(start).Milliseconds(), "is_error", isErr)
-	return toolResult(id, text, isErr)
+	return richResult(id, res, isErr)
 }
 
 func decodeParams(raw json.RawMessage, v any) error {
@@ -192,6 +205,22 @@ func decodeParams(raw json.RawMessage, v any) error {
 		return fmt.Errorf("invalid params: %v", err)
 	}
 	return nil
+}
+
+func richResult(id json.RawMessage, r Result, isErr bool) *response {
+	content := []map[string]any{}
+	if r.Text != "" || len(r.Content) == 0 {
+		content = append(content, map[string]any{"type": "text", "text": r.Text})
+	}
+	content = append(content, r.Content...)
+	out := map[string]any{"content": content, "isError": isErr}
+	if r.Structured != nil {
+		out["structuredContent"] = r.Structured
+	}
+	if len(r.Meta) > 0 {
+		out["_meta"] = r.Meta
+	}
+	return result(id, out)
 }
 
 func toolResult(id json.RawMessage, text string, isErr bool) *response {

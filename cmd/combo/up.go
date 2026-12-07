@@ -23,9 +23,10 @@ import (
 	"time"
 
 	"github.com/ArulGandhi/devcontainer-mcp/internal/agentapi"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/agenttools"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/approval"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/boxes"
-	"github.com/ArulGandhi/devcontainer-mcp/internal/bus"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/compute"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/devcontainer"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/githost"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/httpguard"
@@ -33,7 +34,9 @@ import (
 	"github.com/ArulGandhi/devcontainer-mcp/internal/mcp"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/oauth"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/runner"
+	storepkg "github.com/ArulGandhi/devcontainer-mcp/internal/store"
 	"github.com/ArulGandhi/devcontainer-mcp/internal/tunnel"
+	"github.com/ArulGandhi/devcontainer-mcp/internal/workspace"
 )
 
 type upConfig struct {
@@ -55,8 +58,8 @@ func parseUp(args []string) (upConfig, error) {
 	fs.StringVar(&c.tunnelDomain, "tunnel-domain", "", "static ngrok domain (with -tunnel ngrok)")
 	fs.StringVar(&c.publicURL, "public-url", "", "your own public origin in front of -listen, instead of a tunnel")
 	fs.StringVar(&agents, "agents", "", "comma-separated agent names; each gets a workspace and an MCP endpoint /mcp/NAME (default: the agents from `combo host-setup`, else claude,codex)")
-	fs.StringVar(&c.memory, "memory", "350M", "memory limit per agent (needs the systemd service from host-setup)")
-	fs.StringVar(&c.swap, "swap", "512M", "swap limit per agent")
+	fs.StringVar(&c.memory, "memory", "200M", "memory limit per agent (needs the systemd service from host-setup)")
+	fs.StringVar(&c.swap, "swap", "384M", "swap limit per agent")
 	fs.StringVar(&c.cpus, "cpus", "1.5", "CPU limit per agent, in CPUs (empty: no limit)")
 	fs.DurationVar(&c.execTimeout, "exec-timeout", 30*time.Minute, "longest a repl call may run")
 	fs.BoolVar(&c.interactive, "interactive", true, "read approvals typed in this terminal")
@@ -145,16 +148,15 @@ func up(ctx context.Context, args []string) error {
 		return err
 	}
 
-	b, err := bus.New(append(cfg.agents, "owner"))
-	if err != nil {
-		return err
-	}
 	sched := boxes.NewScheduler(logger)
-	go sched.Sweep(ctx)
 	for _, c := range store.Credentials(boxes.CredentialKind) {
 		_, name, _ := strings.Cut(c.Subject, "/")
 		sched.Register(boxes.Box{Name: name, Agent: c.Agent, Slots: 1})
 	}
+	if err := sched.Persist(filepath.Join(dir, "jobs.jsonl")); err != nil {
+		return fmt.Errorf("box queue: %w", err)
+	}
+	go sched.Sweep(ctx)
 
 	// The public address comes first: it goes into every token and link.
 	listen := cfg.listen
@@ -175,6 +177,19 @@ func up(ctx context.Context, args []string) error {
 	}
 	publicURL = strings.TrimSuffix(publicURL, "/")
 
+	// Everything agents share: mailbox, files, tasks, git, boxes, compute.
+	ws, err := workspace.Open(dir, publicURL, cfg.agents, auth.SigningKey, logger)
+	if err != nil {
+		return err
+	}
+	git, err := githost.Open(filepath.Join(dir, "git"), auth.SigningKey, publicURL)
+	if err != nil {
+		return err
+	}
+	ws.Git, ws.Sched = git, sched
+	ws.JoinCmd = func(a string) string { return fmt.Sprintf("curl -fsSL %s/join/%s | sh", publicURL, a) }
+	sched.Wrap = ws.WrapTask
+
 	approvals := approval.New(approval.DefaultTTL)
 	var resources []string
 	labels := map[string]string{}
@@ -193,12 +208,26 @@ func up(ctx context.Context, args []string) error {
 	boxAPI := &boxes.API{PublicURL: publicURL, Agents: cfg.agents, Approvals: approvals, Store: store, Sched: sched, Logger: logger}
 	boxAPI.Register(mux)
 	registerJoin(mux, publicURL, cfg.agents)
-	(&dashboard{session: authServer.OwnerSession, approvals: approvals, sched: sched, bus: b, agents: cfg.agents, publicURL: publicURL}).register(mux)
-
-	git, err := githost.Open(filepath.Join(dir, "git"), auth.SigningKey, publicURL)
+	cm, err := compute.Open(dir, ws, logger)
 	if err != nil {
 		return err
 	}
+	cm.Ticket = func(agent string) (string, error) { return boxAPI.IssueTicket(agent, 30*time.Minute) }
+	if p := cm.Providers(); len(p) > 0 {
+		ws.Compute = cm
+		say("compute: %s", strings.Join(p, ", "))
+	} else {
+		say("compute: none set up (see `combo compute setup`)")
+	}
+	ws.Wire()
+	b := ws.Bus
+	(&dashboard{session: authServer.OwnerSession, approvals: approvals, sched: sched, bus: b, ws: ws, agents: cfg.agents, publicURL: publicURL}).register(mux)
+	// Signed file links: no token, the signature is the credential.
+	fileLinks := ws.Links.Handler(ws.Store, func(e storepkg.Entry) {
+		_, project, _ := storepkg.Clean(e.Path)
+		_ = ws.Store.Log(project, storepkg.LogEntry{Who: "link", Action: "upload", Paths: []string{e.Path}, Bytes: e.Size, SHA256: e.SHA256})
+	}, logger)
+
 	localGit := "http://" + loopbackAddr(listen) + "/git/"
 	for _, a := range cfg.agents {
 		sock := filepath.Join(rundir, a)
@@ -208,18 +237,20 @@ func up(ctx context.Context, args []string) error {
 		}
 		host.Env = []string{"COMBO_SOCK=" + filepath.Join(sock, agentapi.SocketName), "COMBO_AGENT=" + a}
 		host.Cgroup, host.Self, host.MaxOutput = cgroups[a], self, 1<<20
-		info := agentapi.Info{Me: a, Agents: cfg.agents, GitURL: git.BaseURL(),
-			JoinCmd: fmt.Sprintf("curl -fsSL %s/join/%s | sh", publicURL, a)}
-		if err := agentapi.Listen(ctx, sock, agentapi.Config{Agent: a, Bus: b, Sched: sched, Git: git, Info: info, Group: group, Logger: logger}); err != nil {
+		if err := agentapi.Listen(ctx, sock, agentapi.Config{Agent: a, W: ws, Group: group, Logger: logger}); err != nil {
 			return err
 		}
 		if err := machine.Ensure(ctx, machine.Spec{Agent: a, Runner: host, SocketDir: sock, LocalGit: localGit, PublicGit: git.BaseURL() + "/"}); err != nil {
 			return err
 		}
-		tools, err := devcontainer.New(host, devcontainer.Options{Timeout: cfg.execTimeout, Logger: logger, Description: replDescription(a, cfg.agents)})
+		tools, err := devcontainer.New(host, devcontainer.Options{Timeout: cfg.execTimeout, Logger: logger, Description: replDescription(a, cfg.agents),
+			Prefix: func(ctx context.Context) string {
+				return fmt.Sprintf("process.env.COMBO_THREAD = %q;\n", ws.SessionThread(mcp.Session(ctx)))
+			}})
 		if err != nil {
 			return err
 		}
+		tools = append(tools, agenttools.New(a, ws)...)
 		srv, err := mcp.NewServer(tools, logger, 8)
 		if err != nil {
 			return err
@@ -234,24 +265,28 @@ func up(ctx context.Context, args []string) error {
 		}
 	}
 
-	// Boxes push and pull git through here, so its body limit is large; everything else stays small.
-	gitProxy := git.Handler(func(r *http.Request) (string, bool) {
+	// Git and file links carry big bodies; everything else stays small.
+	gitHandler := git.Handler(func(r *http.Request) (string, bool) {
 		agent, _, ok := boxAPI.Authenticate(r)
 		return agent, ok
 	}, logger)
+	bigMux := http.NewServeMux()
+	bigMux.Handle("/git/", gitHandler)
+	bigMux.Handle("/f/", fileLinks)
+	bigMux.Handle("/fp/", fileLinks)
 	origin := publicURL
 	small, err := httpguard.Wrap(mux, httpguard.Options{AllowedOrigins: []string{origin}, RatePerSecond: 50, Burst: 200, MaxBodyBytes: 8 << 20})
 	if err != nil {
 		return err
 	}
-	big, err := httpguard.Wrap(gitProxy, httpguard.Options{AllowedOrigins: []string{origin}, RatePerSecond: 50, Burst: 200, MaxBodyBytes: 2 << 30})
+	big, err := httpguard.Wrap(bigMux, httpguard.Options{AllowedOrigins: []string{origin}, RatePerSecond: 50, Burst: 200, MaxBodyBytes: 2 << 30})
 	if err != nil {
 		return err
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: 200}
-		if strings.HasPrefix(r.URL.Path, "/git/") {
+		if strings.HasPrefix(r.URL.Path, "/git/") || strings.HasPrefix(r.URL.Path, "/f/") || strings.HasPrefix(r.URL.Path, "/fp/") {
 			big.ServeHTTP(rec, r)
 		} else {
 			small.ServeHTTP(rec, r)
