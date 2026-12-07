@@ -1,5 +1,7 @@
 # devcontainer-mcp
 
+> On this branch: **combo**, a multi-agent workspace built on this server. See [COMBO.md](COMBO.md).
+
 An MCP server with one tool, `repl`, that runs TypeScript (bun) inside a podman container you control. It speaks MCP over Streamable HTTP and is protected by OAuth 2.1 (PKCE, pre-registered client) with a password plus authenticator code. Go, standard library only. Built for Gemini's custom MCP servers; any MCP client with OAuth works.
 
 ## Install

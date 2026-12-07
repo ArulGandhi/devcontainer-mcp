@@ -40,7 +40,8 @@ func registerJoin(mux *http.ServeMux, publicURL string, agents []string) {
 			}
 		}
 		if _, err := os.Stat(path); err != nil {
-			http.Error(w, fmt.Sprintf("this instance has no build %s; build one with GOOS/GOARCH and put it in %s", file, filepath.Join(stateDir(), "dl")), http.StatusNotFound)
+			// Not built here: the release of the same project has it.
+			http.Redirect(w, r, "https://github.com/ArulGandhi/devcontainer-mcp/releases/latest/download/"+file, http.StatusFound)
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
