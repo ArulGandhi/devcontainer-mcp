@@ -41,7 +41,7 @@ const boxUsage = `box: run commands on your boxes (the owner's machines; each co
   box cancel ID                           stop a job
 
 Each run starts in a fresh folder on the box. ~/work there ($COMBO_WORK) persists between runs (clones, caches).
-Inside: bash, git, gh, curl, jq, python3 + pip/venv, bun, make, g++; sudo apt-get install works.
+Inside: bash, git, gh, curl, jq, python3 + pip/venv, bun, make, g++; sudo apt-get update && sudo apt-get install -y PKG works.
 There is no podman/docker inside a box: you are already in the container.
 Examples:
   box run -- 'uname -m; nproc'

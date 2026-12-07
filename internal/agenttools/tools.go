@@ -99,7 +99,7 @@ func New(agent string, w *workspace.W) []mcp.Tool {
 	if w.Sched != nil {
 		tools = append(tools, mcp.Tool{Name: "boxes", Description: "Heavy or long shell work on your boxes: the owner's machines (e.g. raspberrypi, arm64) that run your tasks. " +
 			"Each task is a bash script run as user dev INSIDE a Debian container on the box. You are already in the container: " +
-			"there is no podman/docker inside and you don't need one. sudo apt-get install works; python3+pip, bun, git, gh, curl, jq are there. " +
+			"there is no podman/docker inside and you don't need one. sudo apt-get update && sudo apt-get install -y PKG works; python3+pip, bun, git, gh, curl, jq are there. " +
 			"Each task starts in a fresh folder: inputs (store paths) arrive in ./in, write results to ./out and list them in outputs " +
 			"(globs relative to the task folder, e.g. out/**); they are uploaded to output_dir in the store (default PROJECT/runs/TASK). " +
 			"~/work ($COMBO_WORK) persists between tasks on a box. op:\n" +

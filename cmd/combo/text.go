@@ -26,7 +26,7 @@ to run it on a box (the owner's machines, e.g. raspberrypi arm64), each run insi
   box run -- 'uname -m; nproc'                             run there, wait, print output, exit with its code
   box run -f train.py -f data.csv -o 'out/**' -- python3 train.py   copy local files along, bring results back here
   box run -t 3600 -d -- 'long job'; box job ID; box cancel ID
-Inside a box: bash, git, gh, curl, jq, python3+pip/venv, bun, make, g++; sudo apt-get install works; no podman there either (you're already in the container).
+Inside a box: bash, git, gh, curl, jq, python3+pip/venv, bun, make, g++; sudo apt-get update && sudo apt-get install -y PKG works; no podman there either (you're already in the container).
 The owner's logins are in the environment when set up (gh, kaggle, colab --auth adc). Output is capped; a call still running after 30s is
 backgrounded unless timeout_seconds is set.`, "combo-"+me)
 }

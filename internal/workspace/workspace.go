@@ -170,7 +170,7 @@ func (w *W) Places(agent string) map[string]any {
 		boxes := map[string]any{
 			"what_runs_here": "heavy or long work. From your shell: box run -- 'cmd' (waits, prints output, exit code); box run -f local.file -o 'out/**' -- cmd copies files along and brings results back. Or the boxes tool.",
 			"how": "Each task runs as user dev INSIDE a Debian container on the box: you are already in the container, " +
-				"so there is no podman or docker in there and you don't need one. sudo apt-get install works. " +
+				"so there is no podman or docker in there and you don't need one. sudo apt-get update && sudo apt-get install -y PKG works. " +
 				"Each task starts in a fresh folder ($COMBO_TASK_DIR): inputs arrive in ./in, put results in ./out and list them in outputs. " +
 				"$COMBO_WORK (~/work) persists between tasks on the same box (clones, caches). " +
 				"Installed: bash, git, curl, jq, python3 + pip/venv, bun, gh (GH_TOKEN set when the box has GitHub access), make, g++.",
